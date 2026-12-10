@@ -1,0 +1,7 @@
+# 実行時データ（設定・ログ・キュー・パスワード暗号文を含むため管理しない）
+Data/*
+!Data/Cloudsync_Agent.ico
+Bootstrap/Data/
+
+# テスト結果
+Tests/TestResults.xml

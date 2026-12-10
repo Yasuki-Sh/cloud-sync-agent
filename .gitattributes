@@ -1,0 +1,2 @@
+# PowerShell 5.1 の BOM / CRLF と VBS の Shift_JIS をそのまま保持する
+* -text
