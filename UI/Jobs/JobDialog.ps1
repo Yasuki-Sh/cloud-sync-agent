@@ -1,7 +1,7 @@
 ﻿#  ジョブ設定ダイアログ（追加・編集で共用）
 # ============================================================
 $jobForm = New-Object System.Windows.Forms.Form
-$jobForm.Font = $UiFont; $jobForm.Icon = $Icons.Run
+$jobForm.Font = $UiFont; $jobForm.Icon = $Icons.App
 $jobForm.StartPosition = 'CenterParent'; $jobForm.FormBorderStyle = 'Sizable'
 $jobForm.MinimizeBox = $false; $jobForm.MaximizeBox = $false; $jobForm.ShowInTaskbar = $false
 $jobForm.AutoScaleMode = 'None'

@@ -2,7 +2,7 @@
 # ============================================================
 $mgr = New-Object System.Windows.Forms.Form
 $mgr.Text = '{0} タスク管理 [{1}]' -f $AppName, $InstanceName
-$mgr.Font = $UiFont; $mgr.Icon = $Icons.Run; $mgr.AutoScaleMode = 'None'
+$mgr.Font = $UiFont; $mgr.Icon = $Icons.App; $mgr.AutoScaleMode = 'None'
 $mgr.StartPosition = 'CenterScreen'
 $mgr.Size = New-Object System.Drawing.Size(($Em * 68), ($Em * 26))
 $mgr.MinimumSize = New-Object System.Drawing.Size(($Em * 40), ($Em * 16))

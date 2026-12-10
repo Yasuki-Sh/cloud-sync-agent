@@ -17,7 +17,7 @@ $FaqItems = @(
  @{Q='プリセットはどれを選べばよいですか？';A='通常業務中のPCは「低負荷」、一般的なNASや共有フォルダーは「標準」、移行専用PCや高速LANは「高速」、VPNや拠点間は「低速回線」が目安です。適用後に「保存」を押してください。'}
 )
 function Show-Faq {
- $f=New-Object Windows.Forms.Form;$f.Text="$AppName FAQ";$f.Font=$UiFont;$f.Icon=$Icons.Run;$f.Size=New-Object Drawing.Size(760,600);$f.MinimumSize=New-Object Drawing.Size(600,420);$f.StartPosition='CenterParent';$f.ShowInTaskbar=$false
+ $f=New-Object Windows.Forms.Form;$f.Text="$AppName FAQ";$f.Font=$UiFont;$f.Icon=$Icons.App;$f.Size=New-Object Drawing.Size(760,600);$f.MinimumSize=New-Object Drawing.Size(600,420);$f.StartPosition='CenterParent';$f.ShowInTaskbar=$false
  $search=New-Object Windows.Forms.TextBox;$search.Dock='Top';$search.Height=28
  $box=New-Object Windows.Forms.TextBox;$box.Multiline=$true;$box.ReadOnly=$true;$box.ScrollBars='Vertical';$box.Dock='Fill';$box.Font=$UiFont
  $f.Controls.Add($box);$f.Controls.Add($search)
@@ -30,7 +30,7 @@ function Show-Diagnostics {
  [void]$lines.Add("Cloudsync_Agent v$AppVersion 診断");[void]$lines.Add("タスク: $($t.Name)");[void]$lines.Add("状態: $(if(Test-TaskRunning $t.Id){$st.State}else{'停止'})");[void]$lines.Add("キュー: $(Get-QueueLevelText $t $st)")
  if($st){[void]$lines.Add("送信=$($st.Copied) / DUP=$($st.Dup) / PASS=$($st.Passed) / ERROR=$($st.Errors)");[void]$lines.Add("最終送信: $($st.LastCopied)")}
  [void]$lines.Add('');foreach($r in @($t.Routes)){$src=Test-Path -LiteralPath ([string]$r.SourceRoot) -PathType Container;$dst=Test-Path -LiteralPath ([string]$r.DestRoot) -PathType Container;[void]$lines.Add("[$($r.Name)] コピー元: $(if($src){'OK'}else{'NG'})  コピー先: $(if($dst){'OK'}else{'NG'})")};[void]$lines.Add("ログ: $(if($t.LogEnabled){$t.LogDir}else{'無効'})")
- $f=New-Object Windows.Forms.Form;$f.Text="$AppName トラブル診断";$f.Font=$UiFont;$f.Icon=$Icons.Run;$f.Size=New-Object Drawing.Size(700,520);$f.StartPosition='CenterParent';$f.ShowInTaskbar=$false
+ $f=New-Object Windows.Forms.Form;$f.Text="$AppName トラブル診断";$f.Font=$UiFont;$f.Icon=$Icons.App;$f.Size=New-Object Drawing.Size(700,520);$f.StartPosition='CenterParent';$f.ShowInTaskbar=$false
  $box=New-Object Windows.Forms.TextBox;$box.Multiline=$true;$box.ReadOnly=$true;$box.ScrollBars='Both';$box.Dock='Fill';$box.Font=New-Object Drawing.Font('Consolas',9);$box.Text=$lines -join "`r`n"
  $bar=New-Object Windows.Forms.FlowLayoutPanel;$bar.Dock='Bottom';$bar.Height=42;$copy=New-Button '診断情報をコピー';$faq=New-Button 'FAQ';$close=New-Button '閉じる';$bar.Controls.AddRange(@($copy,$faq,$close));$f.Controls.Add($box);$f.Controls.Add($bar)
  $copy.Add_Click({if($box.Text){[Windows.Forms.Clipboard]::SetText($box.Text)}});$faq.Add_Click({Show-Faq});$close.Add_Click({$f.Close()});[void]$f.ShowDialog($form)

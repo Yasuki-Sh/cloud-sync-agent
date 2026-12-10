@@ -23,6 +23,8 @@ public static class CsaNative {
     [DllImport("user32.dll")]   public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")]   public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")]   public static extern bool DestroyIcon(IntPtr hIcon);
+    // タスクバーで powershell.exe と別のアプリとして扱わせ、ウィンドウのアイコンを表示させる
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
 }
 
 // コピー先一覧の1件分（メモリ使用量を抑えるための軽量な型）

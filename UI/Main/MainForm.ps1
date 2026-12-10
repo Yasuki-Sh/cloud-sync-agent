@@ -2,7 +2,7 @@
 # ============================================================
 $form = New-Object System.Windows.Forms.Form
 $form.Text = $(if ($InstanceName -eq 'Default') { "$AppName 設定" } else { '{0} 設定 [{1}]' -f $AppName, $InstanceName })
-$form.Font = $UiFont; $form.Icon = $Icons.Run
+$form.Font = $UiFont; $form.Icon = $Icons.App
 $form.FormBorderStyle = 'Sizable'; $form.MaximizeBox = $true
 $form.AutoScaleMode = 'None'; $form.StartPosition = 'Manual'
 $form.SuspendLayout()

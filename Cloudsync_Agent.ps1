@@ -41,6 +41,10 @@ $script:ModuleOrder = @(
     'UI\Main\WindowLayout.ps1',
     'Bootstrap\StartApplication.ps1'
 )
+# ドットソースしたファイル内の exit はそのファイルを抜けるだけなので、
+# 終了したいモジュールは $script:ExitRequested に終了コードを設定して return する
+$script:ExitRequested = $null
 foreach ($relativePath in $script:ModuleOrder) {
     . (Join-Path $script:AppRoot $relativePath)
+    if ($null -ne $script:ExitRequested) { exit $script:ExitRequested }
 }
