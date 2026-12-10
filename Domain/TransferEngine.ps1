@@ -30,6 +30,9 @@ $EngineBody = {
     $DebounceSec            = 3
     $ReconnectSec           = 30
     $SafeName               = ($TaskName -replace '[\\/:*?"<>|]', '_')
+    # アプリ自身のデータ・ログ（画面側から渡される）。コピー元の中にあっても転送しない
+    $ExcludeRoots           = @(@($ExcludeDirs) | Where-Object { $_ } | ForEach-Object { ([string]$_).TrimEnd('\') })
+    if ($LogDir) { $ExcludeRoots += $LogDir.TrimEnd('\') }
 
     # 負荷調整（1回の処理で扱う件数と待機時間）
     $ScanBatch    = 200        # コピー元: 1回に確認するファイル数
@@ -195,6 +198,8 @@ $EngineBody = {
             $items = Get-Content -LiteralPath $QueueFile -Raw -Encoding UTF8 | ConvertFrom-Json
             foreach ($i in @($items)) {
                 if (-not $i -or -not $i.Rel -or -not $RouteById.ContainsKey([string]$i.RouteId)) { continue }
+                $full = [System.IO.Path]::Combine($RouteById[[string]$i.RouteId].Src, [string]$i.Rel)
+                if (Test-PathUnder $full $ExcludeRoots) { continue }
                 $key = '{0}|{1}' -f $i.RouteId, $i.Rel
                 if ($QueueIndex.Add($key)) {
                     [void]$Queue.Add(@{ Key = $key; RouteId = [string]$i.RouteId; Rel = [string]$i.Rel; NextTry = Get-Date; Attempts = [int]$i.Attempts })
@@ -304,6 +309,7 @@ $EngineBody = {
     function Add-ToQueue($route, [System.IO.FileInfo]$fi, [int]$delaySec = 0) {
         $rel = Get-RelPath $route $fi.FullName
         if (-not $rel) { return }
+        if (Test-PathUnder $fi.FullName $ExcludeRoots) { return }      # 自分のログ・キューを自分で送り続けない
         if ($fi.Name -like '~$*' -or $fi.Extension -in @('.tmp', '.partial', '.crdownload', '.csa_tmp')) { return }
         $key = '{0}|{1}' -f $route.Id, $rel
         $sig = Get-FileSig $key $fi
@@ -469,6 +475,7 @@ $EngineBody = {
             $n = 0
             while ($n -lt 2000 -and $w.Paths.TryDequeue([ref]$p)) {
                 $n++
+                if (Test-PathUnder $p $ExcludeRoots) { continue }
                 try {
                     if ([System.IO.Directory]::Exists($p)) {
                         foreach ($f in (Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue)) { Add-ToQueue $route $f $DebounceSec }
@@ -555,7 +562,12 @@ $EngineBody = {
         $(if ($ScheduleEnabled) { "$($cfg.ScheduleStart)-$($cfg.ScheduleEnd)" } else { '常時' }),
         ($MaxFileSizeBytes / 1MB), $MaxQueue, $MinSendIntervalSec, $RetryIntervalSec, $LockedRetryIntervalSec,
         $(if ($DupSkip) { "有効($($DupMode)、一覧更新 $($DupRefreshSec / 60)分)" } else { '無効' }))
-    foreach ($route in $Routes) { Write-Log 'INFO' "ジョブ [$($route.Name)] $($route.Src) → $($route.Dst)" }
+    foreach ($route in $Routes) {
+        Write-Log 'INFO' "ジョブ [$($route.Name)] $($route.Src) → $($route.Dst)"
+        foreach ($x in $ExcludeRoots) {
+            if (Test-PathUnder $x @($route.Src)) { Write-Log 'INFO' "[$($route.Name)] アプリのデータ・ログはコピー元の中にあるため転送対象外: $($x)" }
+        }
+    }
 
     try {
         if ($Routes.Count -eq 0) { throw 'NOROUTE' }

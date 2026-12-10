@@ -56,6 +56,13 @@ function Start-TaskEngine($task) {
         $rs.SessionStateProxy.SetVariable('TaskJson', (ConvertTo-Json -InputObject $task -Depth 8))
         $rs.SessionStateProxy.SetVariable('Ctx', $ctx)
         $rs.SessionStateProxy.SetVariable('TaskDir', (Get-TaskDir $task.Id))
+        # アプリ自身のデータ（設定・キュー・ログ）はコピー元の中にあっても転送しない
+        #   （他タスクのログが同じコピー元の中にある場合も含める）
+        $exclude = @($DataRoot)
+        foreach ($o in @($script:Config.Tasks) + @($task)) {
+            if ($o -and $o.LogEnabled -and $o.LogDir) { $exclude += [string]$o.LogDir }
+        }
+        $rs.SessionStateProxy.SetVariable('ExcludeDirs', [string[]]$exclude)
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
         [void]$ps.AddScript($EngineScriptText)

@@ -13,6 +13,19 @@ $CommonFunctions = {
         try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
     }
+    # $path が $roots のいずれか（またはその配下）なら $true。大文字小文字・末尾の \ は区別しない
+    function Test-PathUnder([string]$path, [string[]]$roots) {
+        if (-not $path) { return $false }
+        $p = $path.TrimEnd('\')
+        foreach ($r in @($roots)) {
+            if (-not $r) { continue }
+            $root = ([string]$r).TrimEnd('\')
+            if (-not $root) { continue }
+            if ([string]::Equals($p, $root, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            if ($p.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        return $false
+    }
     function Get-ShareRoot([string]$path) {
         if ($path -match '^(\\\\[^\\]+\\[^\\]+)') { return $Matches[1] }
         return $null
