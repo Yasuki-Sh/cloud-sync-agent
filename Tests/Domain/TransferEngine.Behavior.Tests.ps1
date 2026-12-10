@@ -24,6 +24,7 @@
         $rs.SessionStateProxy.SetVariable('Ctx', $ctx)
         $rs.SessionStateProxy.SetVariable('TaskDir', $taskDir)
         $rs.SessionStateProxy.SetVariable('ExcludeDirs', $excludeDirs)
+        $rs.SessionStateProxy.SetVariable('AppVersion', '99.9-test')
         $ps = [powershell]::Create(); $ps.Runspace = $rs
         [void]$ps.AddScript($EngineScriptText)
         $h = $ps.BeginInvoke()
@@ -97,6 +98,9 @@ Describe '転送エンジン（実ファイル）' {
         (Get-Content -LiteralPath (Join-Path $dst 'sub\b.txt') -Raw).Trim() | Should -Be 'B'
         Test-Path -LiteralPath (Join-Path $dst 'App') | Should -BeFalse
         @(Get-ChildItem -LiteralPath $dst -Recurse -Filter '*.csa_tmp').Count | Should -Be 0
+        # ログのバージョンは画面側から渡された値を使う（固定値にしない）
+        $log = Get-Content -LiteralPath (Get-ChildItem -LiteralPath $logDir -Filter 'Cloudsync_Agent_*.log')[0].FullName -Raw -Encoding UTF8
+        $log | Should -Match '===== タスク開始: テスト \(ジョブ 1 件\) v99\.9-test ====='
     }
 
     It '前回キューに残ったアプリ自身のファイルは復元しない' {

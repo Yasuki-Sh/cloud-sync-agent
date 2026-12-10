@@ -56,6 +56,7 @@ function Start-TaskEngine($task) {
         $rs.SessionStateProxy.SetVariable('TaskJson', (ConvertTo-Json -InputObject $task -Depth 8))
         $rs.SessionStateProxy.SetVariable('Ctx', $ctx)
         $rs.SessionStateProxy.SetVariable('TaskDir', (Get-TaskDir $task.Id))
+        $rs.SessionStateProxy.SetVariable('AppVersion', $AppVersion)
         # アプリ自身のデータ（設定・キュー・ログ）はコピー元の中にあっても転送しない
         #   （他タスクのログが同じコピー元の中にある場合も含める）
         $exclude = @($DataRoot)

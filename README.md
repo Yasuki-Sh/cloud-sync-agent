@@ -1,4 +1,4 @@
-# Cloudsync_Agent v12.0
+# Cloudsync_Agent v13.0
 
 
 用語

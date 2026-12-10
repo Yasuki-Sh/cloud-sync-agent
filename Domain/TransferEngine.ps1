@@ -1,5 +1,5 @@
 ﻿#  転送処理（タスクごとにバックグラウンドで実行）
-#    $TaskJson / $Ctx / $TaskDir は起動時に画面側から渡される。
+#    $TaskJson / $Ctx / $TaskDir / $ExcludeDirs / $AppVersion は起動時に画面側から渡される。
 # ============================================================
 $EngineBody = {
     $ErrorActionPreference = 'Continue'
@@ -626,7 +626,7 @@ $EngineBody = {
     }
 
     # ---------- メイン ----------
-    Write-Log 'INFO' "===== タスク開始: $($TaskName) (ジョブ $($Routes.Count) 件) v12.0 ====="
+    Write-Log 'INFO' "===== タスク開始: $($TaskName) (ジョブ $($Routes.Count) 件) v$($AppVersion) ====="
     Write-Log 'INFO' ("設定: 監視={0} 稼働時間={1} 最大={2}MB キュー={3} 間隔={4}秒 再試行={5}/{6}秒 重複スキップ={7}" -f `
         $(if ($RealtimeEnabled) { 'リアルタイム' } else { "定期($($ScanIntervalSec / 60)分)" }),
         $(if ($ScheduleEnabled) { "$($cfg.ScheduleStart)-$($cfg.ScheduleEnd)" } else { '常時' }),

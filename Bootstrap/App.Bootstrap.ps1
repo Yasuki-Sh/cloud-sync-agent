@@ -3,7 +3,7 @@
 #  基本設定
 # ============================================================
 $AppName    = 'Cloudsync_Agent'
-$AppVersion = '12.0'
+$AppVersion = '13.0'
 # このファイルは Bootstrap\ からドットソースされるため、$MyInvocation では
 # Bootstrap フォルダーになってしまう。ルート（Cloudsync_Agent.ps1 の場所）を使う。
 $ScriptDir  = $script:AppRoot

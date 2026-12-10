@@ -1,7 +1,7 @@
 Option Explicit
 
 ' ============================================================
-' Cloudsync_Agent v12.0 launcher
+' Cloudsync_Agent v13.0 launcher
 '
 ' Cloudsync_Agent.vbs と同一フォルダーにある
 ' Cloudsync_Agent.ps1 を Windows PowerShell 5.1 で起動します。
