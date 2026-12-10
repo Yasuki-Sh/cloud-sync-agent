@@ -29,6 +29,11 @@ $EngineBody = {
     $DupMode                = [string]$cfg.DupMatchMode
     if (@('NameSizeTime', 'NameSize', 'Hash') -notcontains $DupMode) { $DupMode = 'NameSizeTime' }
     $DupRefreshSec          = [Math]::Max(1, [int]$cfg.DupIndexRefreshMinutes) * 60
+    # コピー元の更新日時が新しくなったファイルは上書きする（移動済みのコピーも上書き）。
+    # 無効（既定）の場合、コピー先に既にあるファイルは一切上書きしない
+    $OverwriteNewer         = [bool]$cfg.OverwriteNewerEnabled
+    # コピー先一覧は、重複スキップと移動済みファイルの上書きで使う
+    $UseIndex               = $DupSkip -or $OverwriteNewer
     $DupTimeToleranceTicks  = [int64]20000000      # 更新日時の許容差（2秒。SMB の時刻精度差を吸収）
     # コピー先の各フォルダー直下（ファイル＋フォルダー）の最大件数。0 は無制限。
     # SecureSAMBA は 1 フォルダー 3000 件を超えると受け入れないため、超える分は送らず PASS にする
@@ -277,20 +282,66 @@ $EngineBody = {
         $HashCache[$key] = $h
         return $h
     }
-    # 本来の送信先に最新のファイルがあるか（重複スキップ有効時は一覧で判定し、通信しない）
-    function Test-DstCurrent($route, [System.IO.FileInfo]$fi, [string]$dst) {
-        if ($DupSkip -and $route.DupIndex) {
-            $list = $route.DupIndex[$fi.Name]
-            if ($null -eq $list) { return $false }
-            foreach ($e in $list) {
-                if ([string]::Equals($e.Path, $dst, [StringComparison]::OrdinalIgnoreCase)) {
-                    return ($e.Length -eq $fi.Length -and $e.Ticks -ge ($fi.LastWriteTimeUtc.Ticks - $DupTimeToleranceTicks))
+    # ---------- 送信先の決定（既存ファイルの上書き） ----------
+    # コピー先のファイル情報 @{ Path; Length; Ticks }（無ければ $null）。
+    # $Live でなければコピー先一覧で判定し、通信しない（一覧が無い場合は実ファイルを確認）
+    function Get-DstEntry($route, [string]$path, [switch]$Live) {
+        if (-not $Live -and $UseIndex -and $route.DupIndex) {
+            $list = $route.DupIndex[[System.IO.Path]::GetFileName($path)]
+            if ($null -ne $list) {
+                foreach ($e in $list) {
+                    if ([string]::Equals($e.Path, $path, [StringComparison]::OrdinalIgnoreCase)) { return @{ Path = $e.Path; Length = $e.Length; Ticks = $e.Ticks } }
                 }
             }
-            return $false
+            return $null
         }
-        $di = [System.IO.FileInfo]::new($dst)
-        return ($di.Exists -and $di.Length -eq $fi.Length -and $di.LastWriteTimeUtc -ge $fi.LastWriteTimeUtc.AddSeconds(-2))
+        $di = [System.IO.FileInfo]::new($path)
+        if (-not $di.Exists) { return $null }
+        return @{ Path = $path; Length = $di.Length; Ticks = $di.LastWriteTimeUtc.Ticks }
+    }
+    # SecureSAMBA の分割フォルダー等へ移動済みのコピーを探す（上書きオプション有効時のみ）。
+    #   コピー先一覧から同名ファイルを探し、別のコピー元ファイルの送信先に当たるものは除く。
+    #   1 件に絞れた場合だけ返す（複数ある場合はどれか判断できないため $null）
+    function Find-MovedCopy($route, [System.IO.FileInfo]$fi, [string]$dst, [switch]$Live) {
+        if (-not $OverwriteNewer -or -not $route.DupIndex) { return $null }
+        $list = $route.DupIndex[$fi.Name]
+        if ($null -eq $list) { return $null }
+        $found = @()
+        foreach ($e in @($list)) {
+            if ([string]::Equals($e.Path, $dst, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (-not $e.Path.StartsWith($route.Dst + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $otherSrc = [System.IO.Path]::Combine($route.Src, $e.Path.Substring($route.Dst.Length + 1))
+            if ([System.IO.File]::Exists($otherSrc)) { continue }      # 別のコピー元ファイルのコピー
+            $found += $e
+        }
+        if ($found.Count -ne 1) { return $null }
+        if ($Live) { return (Get-DstEntry $route $found[0].Path -Live) }
+        return @{ Path = $found[0].Path; Length = $found[0].Length; Ticks = $found[0].Ticks }
+    }
+    # 送信するか・どこへ送るかを決める。
+    #   Action: Send（送る）/ Current（コピー先が最新のため何もしない）/ Pass（上書きしない設定のため送らない）
+    #   Target: 送信先パス、Overwrite: 既存ファイルの上書きか、Moved: 移動先を上書きするか
+    function Resolve-SendTarget($route, [System.IO.FileInfo]$fi, [string]$rel, [switch]$Live) {
+        $dst = [System.IO.Path]::Combine($route.Dst, $rel)
+        $cur = Get-DstEntry $route $dst -Live:$Live
+        $moved = $false
+        if (-not $cur) {
+            $cur = Find-MovedCopy $route $fi $dst -Live:$Live
+            $moved = [bool]$cur
+        }
+        if (-not $cur) { return @{ Action = 'Send'; Target = $dst; Overwrite = $false; Moved = $false } }
+        $srcTicks = $fi.LastWriteTimeUtc.Ticks
+        $newer = ($srcTicks -gt $cur.Ticks + $DupTimeToleranceTicks)
+        if (-not $newer -and $cur.Length -eq $fi.Length) { return @{ Action = 'Current'; Target = $cur.Path } }
+        if ($OverwriteNewer -and $newer) { return @{ Action = 'Send'; Target = $cur.Path; Overwrite = $true; Moved = $moved } }
+        $why = $(if ($OverwriteNewer) { 'コピー元の更新日時がコピー先より新しくないため上書きしません' } else { '既存ファイルを上書きしない設定のため送信しません' })
+        return @{ Action = 'Pass'; Target = $cur.Path; Reason = $why }
+    }
+    function Write-OverwritePass($route, [string]$rel, $decision, [string]$sig) {
+        if (Add-Done $sig) {
+            $script:PassCount++
+            Write-Log 'PASS' ("[{0}] {1}: {2} （既存: {3}）" -f $route.Name, $decision.Reason, $rel, $decision.Target)
+        }
     }
     # 一致する既存ファイルのパスを返す（なければ $null）。本来の送信先パス自体は対象外
     function Find-Duplicate($route, [System.IO.FileInfo]$fi, [string]$selfDst) {
@@ -370,8 +421,10 @@ $EngineBody = {
             return
         }
         $dst = [System.IO.Path]::Combine($route.Dst, $rel)
-        if (Test-DstCurrent $route $fi $dst) { [void](Add-Done $sig); return }
-        if ($DupSkip) {
+        $decision = Resolve-SendTarget $route $fi $rel
+        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); return }
+        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $rel $decision $sig; return }
+        if ($DupSkip -and -not $decision.Overwrite) {
             $found = Find-Duplicate $route $fi $dst
             if ($found) {
                 if (Add-Done $sig) {
@@ -541,7 +594,7 @@ $EngineBody = {
             if ($q.NextTry -gt $now) { continue }
             $rt = $RouteById[$q.RouteId]
             if (-not $rt.Ready) { continue }
-            if ($DupSkip -and -not $rt.DupIndex) { continue }      # コピー先一覧ができるまで送信しない（重複の誤送信防止）
+            if ($UseIndex -and -not $rt.DupIndex) { continue }     # コピー先一覧ができるまで送信しない（重複・移動済みの誤判定防止）
             $item = $q
             break
         }
@@ -567,8 +620,14 @@ $EngineBody = {
             return
         }
         $sig = Get-FileSig $item.Key $fi
+        # 送信直前に実ファイルで送信先を決め直す（キューに入った後でコピー先に作られた・移動された場合や、
+        # 前回のキューを復元した場合でも、上書きしない設定を守る）
+        $decision = Resolve-SendTarget $route $fi $item.Rel -Live
+        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); Remove-FromQueue $item; return }
+        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $item.Rel $decision $sig; Remove-FromQueue $item; return }
+        $dst = $decision.Target
         # 送信直前にも重複を再確認（キューに入った後でコピー先へ移動・追加された場合に対応）
-        if ($DupSkip) {
+        if ($DupSkip -and -not $decision.Overwrite) {
             $found = Find-Duplicate $route $fi $dst
             if ($found) {
                 if (Add-Done $sig) {
@@ -611,9 +670,10 @@ $EngineBody = {
             if ($growDir) { Add-DirEntryCount $growDir 1 }
             $script:CopiedCount++
             $script:LastCopied = '[{0}] {1}' -f $route.Name, $item.Rel
-            Write-Log 'COPY' ("[{0}] {1} ({2:N1} KB, 試行 {3} 回目)" -f $route.Name, $item.Rel, ($fi.Length / 1KB), $item.Attempts)
+            $how = $(if ($decision.Moved) { ', 移動先を上書き: ' + $dst } elseif ($decision.Overwrite) { ', 上書き' } else { '' })
+            Write-Log 'COPY' ("[{0}] {1} ({2:N1} KB, 試行 {3} 回目{4})" -f $route.Name, $item.Rel, ($fi.Length / 1KB), $item.Attempts, $how)
             [void](Add-Done $sig)
-            if ($DupSkip) { Add-IndexEntry $route.DupIndex $dst $fi; Add-IndexEntry $route.NewIndex $dst $fi }
+            if ($UseIndex) { Add-IndexEntry $route.DupIndex $dst $fi; Add-IndexEntry $route.NewIndex $dst $fi }
             Remove-FromQueue $item
         } catch {
             try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
@@ -632,7 +692,8 @@ $EngineBody = {
         $(if ($ScheduleEnabled) { "$($cfg.ScheduleStart)-$($cfg.ScheduleEnd)" } else { '常時' }),
         ($MaxFileSizeBytes / 1MB), $MaxQueue, $MinSendIntervalSec, $RetryIntervalSec, $LockedRetryIntervalSec,
         $(if ($DupSkip) { "有効($($DupMode)、一覧更新 $($DupRefreshSec / 60)分)" } else { '無効' }))
-    Write-Log 'INFO' ("設定: コピー先フォルダー内の最大件数={0}" -f $(if ($DestDirMax -gt 0) { "$($DestDirMax)件" } else { '無制限' }))
+    Write-Log 'INFO' ("設定: コピー先フォルダー内の最大件数={0} 既存ファイルの上書き={1}" -f $(if ($DestDirMax -gt 0) { "$($DestDirMax)件" } else { '無制限' }),
+        $(if ($OverwriteNewer) { 'コピー元が新しい場合のみ（移動済みも上書き）' } else { 'しない' }))
     foreach ($route in $Routes) {
         Write-Log 'INFO' "ジョブ [$($route.Name)] $($route.Src) → $($route.Dst)"
         foreach ($x in $ExcludeRoots) {
@@ -651,7 +712,7 @@ $EngineBody = {
             $scanning = $false
             foreach ($route in $Routes) {
                 if (-not $route.Ready) { continue }
-                if ($DupSkip -and ($route.IdxWalker -or $route.NeedIndex -or ((Get-Date) - $route.DupBuilt).TotalSeconds -ge $DupRefreshSec)) {
+                if ($UseIndex -and ($route.IdxWalker -or $route.NeedIndex -or ((Get-Date) - $route.DupBuilt).TotalSeconds -ge $DupRefreshSec)) {
                     Step-Index $route
                     $busy = $true
                     # 初回の一覧ができるまでは、このジョブのスキャンを待つ（重複の誤判定防止）

@@ -188,13 +188,13 @@ Describe '転送エンジン（実ファイル）' {
             Test-Path -LiteralPath (Join-Path $dst 'new') | Should -BeFalse
         }
 
-        It '上限ちょうどのフォルダーでも既存ファイルの上書きは送る（一時ファイルで上限を超えない）' {
+        It '上限ちょうどのフォルダーでも既存ファイルの上書きは送る（上書き有効時。一時ファイルで上限を超えない）' {
             New-TestFile (Join-Path $dst 'a.txt') 'OLD'
             1..2 | ForEach-Object { New-TestFile (Join-Path $dst "e$_.txt") 'E' }
             New-TestFile (Join-Path $src 'a.txt') 'NEW-CONTENT'
             (Get-Item -LiteralPath (Join-Path $src 'a.txt')).LastWriteTime = (Get-Date).AddMinutes(-1)
 
-            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3 }) @($appData) $taskDir { param($c) $c.Copied -ge 1 }
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3; OverwriteNewerEnabled = $true }) @($appData) $taskDir { param($c) $c.Copied -ge 1 }
 
             $r.Ctx.Copied | Should -Be 1
             $r.Ctx.Passed | Should -Be 0

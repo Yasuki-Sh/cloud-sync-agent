@@ -9,6 +9,7 @@ function New-TaskConfig([string]$name) {
         LogEnabled = $true; LogDir = (Join-Path $InstanceDir 'Logs'); LogMaxSizeMB = 10
         MaxFileSizeMB = 5; MaxQueue = 100; MinSendIntervalSec = 5
         DestFolderMaxEntries = 3000                  # コピー先の各フォルダー直下の最大件数（SecureSAMBA の上限。0 は無制限）
+        OverwriteNewerEnabled = $false               # コピー元が新しくなったファイルを上書き（無効時は既存ファイルを一切上書きしない）
         RetryIntervalSec = 60; LockedRetryIntervalSec = 30
         DupSkipEnabled = $false; DupMatchMode = 'NameSizeTime'; DupIndexRefreshMinutes = 60
     }

@@ -102,6 +102,9 @@ Add-Row $g @(@((New-Label '最大ファイルサイズ(MB)'), 0), @($numMaxSize,
 Add-Row $g @(, @((New-Note '超過分は送信せず PASS としてログに記録します'), 1, 3))
 Add-Row $g @(@((New-Label 'コピー先フォルダー内の最大件数'), 0), @($numDirMax, 1, 3))
 Add-Row $g @(, @((New-Note "コピー先の各フォルダー直下のファイルとフォルダーの合計です（サブフォルダーは個別に数えます）`n上限に達したフォルダーへは送信せず PASS としてログに記録します。SecureSAMBA は 3000 件、0 で無制限"), 1, 3))
+$chkOverwrite = New-Check 'コピー元の更新日時が新しくなったファイルは上書きする'
+Add-Row $g @(, @($chkOverwrite, 0, 4))
+Add-Row $g @(, @((New-Note "SecureSAMBA の分割フォルダーなどへ移動済みのファイルは、移動先の同名ファイルを上書きします（同名が複数ある場合は元の場所へ送信）`nオフの場合、コピー先に既にあるファイルは上書きせず PASS としてログに記録します"), 1, 3))
 Add-Row $g @(@((New-Label 'キューの最大数(件)'), 0), @($numQueue, 1, 3))
 Add-Row $g @(@((New-Label '送信間隔 最低(秒)'), 0), @($numInterval, 1, 3))
 Add-Row $g @(@((New-Label '再試行間隔: コピー失敗(秒)'), 0), @($numRetry, 1, 3))
