@@ -29,8 +29,12 @@ function Set-NumValue($n, $v) {
     $n.Value = $d
 }
 function Parse-Time($s) {
-    $t = [datetime]::Today.AddHours(8)
-    [void][datetime]::TryParseExact([string]$s, 'HH:mm', $null, 'None', [ref]$t); $t
+    # 失敗時は TryParseExact が DateTime.MinValue を書き込み、DateTimePicker が例外になるため既定値に戻す
+    $t = [datetime]::MinValue
+    if ([datetime]::TryParseExact([string]$s, 'HH:mm', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$t)) {
+        return [datetime]::Today.Add($t.TimeOfDay)
+    }
+    return [datetime]::Today.AddHours(8)
 }
 function Set-DupMode([string]$mode) {
     $i = [array]::IndexOf($DupModes, $mode)

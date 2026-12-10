@@ -11,8 +11,11 @@ $EngineBody = {
     $RealtimeEnabled        = [bool]$cfg.RealtimeEnabled
     $ScanIntervalSec        = [Math]::Max(1, [int]$cfg.ScanIntervalMinutes) * 60
     $ScheduleEnabled        = [bool]$cfg.ScheduleEnabled
-    $ScheduleStart          = [TimeSpan]::Parse([string]$cfg.ScheduleStart)
-    $ScheduleEnd            = [TimeSpan]::Parse([string]$cfg.ScheduleEnd)
+    $ScheduleStart          = [TimeSpan]::FromHours(8)
+    $ScheduleEnd            = [TimeSpan]::FromHours(20)
+    $ts = [TimeSpan]::Zero
+    if ([TimeSpan]::TryParse([string]$cfg.ScheduleStart, [ref]$ts)) { $ScheduleStart = $ts }
+    if ([TimeSpan]::TryParse([string]$cfg.ScheduleEnd, [ref]$ts))   { $ScheduleEnd = $ts }
     $LogEnabled             = [bool]$cfg.LogEnabled
     $LogDir                 = [string]$cfg.LogDir
     $LogMaxBytes            = [int64][Math]::Max(1, [int]$cfg.LogMaxSizeMB) * 1MB
@@ -380,7 +383,10 @@ $EngineBody = {
                 continue
             }
             $before = $Queue.Count
-            Add-ToQueue $route ($route.Pending.Dequeue())
+            $f = $route.Pending.Dequeue()
+            # 1ファイルの例外（パス長超過など）でタスク全体を止めない
+            try { Add-ToQueue $route $f }
+            catch { Write-Log 'WARN' ("[{0}] 確認できないファイルをスキップ: {1} : {2}" -f $route.Name, $f.FullName, $_.Exception.Message) }
             if ($Queue.Count -gt $before) { $route.ScanAdded++ }
             $processed++
         }
@@ -395,6 +401,9 @@ $EngineBody = {
     function Test-FileLocked([string]$path) {
         try { $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'Read'); $fs.Close(); return $false }
         catch [System.IO.IOException] { return $true }
+        # アクセス拒否などは「使用中」ではない。コピー処理側でエラーとして記録・再試行させる
+        #（ここで例外を外へ出すと、タスク全体が異常終了してしまう）
+        catch { return $false }
     }
     function Remove-FromQueue($item) {
         $Queue.Remove($item)
@@ -498,6 +507,7 @@ $EngineBody = {
             break
         }
         if (-not $item) { return }
+        $script:SendingItem = $item
         $route = $RouteById[$item.RouteId]
         $src = [System.IO.Path]::Combine($route.Src, $item.Rel)
         $dst = [System.IO.Path]::Combine($route.Dst, $item.Rel)
@@ -596,7 +606,18 @@ $EngineBody = {
             } elseif (-not (Test-InSchedule)) {
                 $script:State = '時間外（待機）'
             } else {
-                if (((Get-Date) - $script:LastSend).TotalSeconds -ge $MinSendIntervalSec) { Invoke-SendOne }
+                if (((Get-Date) - $script:LastSend).TotalSeconds -ge $MinSendIntervalSec) {
+                    $script:SendingItem = $null
+                    try { Invoke-SendOne }
+                    catch {
+                        # 想定外の例外でもタスクは止めず、そのファイルだけ後で再試行する
+                        $script:ErrorCount++
+                        $si = $script:SendingItem
+                        if ($si) { $si.NextTry = (Get-Date).AddSeconds($RetryIntervalSec) }
+                        Write-Log 'ERROR' ("送信処理で例外 ({0} 秒後に再試行): {1} : {2}" -f $RetryIntervalSec, $(if ($si) { $si.Rel } else { '-' }), $_.Exception.Message)
+                        $script:LastSend = Get-Date
+                    }
+                }
                 $script:State = $(if ($waitIndex) { 'コピー先を確認中' } elseif ($scanning) { '稼働中（スキャン中）' } else { '稼働中' })
             }
             if ($script:QueueDirty -and ((Get-Date) - $script:LastSave).TotalSeconds -ge 10) { Save-Queue }

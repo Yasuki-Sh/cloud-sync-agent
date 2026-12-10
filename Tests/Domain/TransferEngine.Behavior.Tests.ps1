@@ -121,6 +121,23 @@ Describe '転送エンジン（実ファイル）' {
         Test-Path -LiteralPath (Join-Path $dst 'big.bin') | Should -BeFalse
     }
 
+    It '読み取り権限のないファイルがあってもタスクを止めずに他のファイルを送る' {
+        $denied = Join-Path $src 'denied.txt'
+        New-TestFile $denied 'X'
+        New-TestFile (Join-Path $src 'z.txt') 'Z'
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $denied /deny "${me}:(R)" | Out-Null
+        try {
+            $r = Invoke-Engine (New-Task $src $dst $logDir) @($appData) $taskDir { param($c) $c.Copied -ge 1 -and $c.Errors -ge 1 }
+        } finally {
+            & icacls.exe $denied /remove:d $me | Out-Null
+        }
+        $r.Ctx.State | Should -Be '停止'          # 異常終了していない
+        $r.Ctx.Copied | Should -Be 1
+        $r.Ctx.Errors | Should -BeGreaterOrEqual 1
+        Test-Path -LiteralPath (Join-Path $dst 'z.txt') | Should -BeTrue
+    }
+
     It 'コピー先に同じファイルがあれば送信しない' {
         New-TestFile (Join-Path $src 'a.txt') 'A'
         Copy-Item -LiteralPath (Join-Path $src 'a.txt') -Destination (Join-Path $dst 'a.txt')
