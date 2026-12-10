@@ -40,8 +40,10 @@ function New-EngineTask($env, [hashtable]$extra = @{}) {
 }
 
 # エンジンを Runspace で起動する。$during は起動後に実行する処理（監視テスト等）、
-# $until が真になるか時間切れで停止し、状態（Ctx）とエラーを返す
-function Invoke-TestEngine($env, $task, [scriptblock]$until, [int]$timeoutSec = 15, [scriptblock]$during = $null, [int]$settleMs = 800) {
+# $until が真になるか時間切れで停止し、状態（Ctx）とエラーを返す。
+# $answer を指定すると、再送の確認（Ctx.Prompt）に画面の代わりに答える（'Split' / 'Resend' / 'Skip'、
+# または確認の回数ごとの配列）。出された確認は Prompts に入る
+function Invoke-TestEngine($env, $task, [scriptblock]$until, [int]$timeoutSec = 15, [scriptblock]$during = $null, [int]$settleMs = 800, [string[]]$answer = @()) {
     $ctx = [hashtable]::Synchronized(@{ Stop = $false; State = ''; Queue = 0; Copied = 0; Passed = 0; Dup = 0; Errors = 0; LastCopied = ''; Ready = ''; Updated = (Get-Date) })
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
     $rs.SessionStateProxy.SetVariable('TaskJson', (ConvertTo-Json -InputObject $task -Depth 8))
@@ -54,17 +56,27 @@ function Invoke-TestEngine($env, $task, [scriptblock]$until, [int]$timeoutSec = 
     $h = $ps.BeginInvoke()
     if ($during) { & $during $ctx }
     $deadline = (Get-Date).AddSeconds($timeoutSec)
+    $prompts = New-Object System.Collections.ArrayList
+    $answerPrompt = {
+        $p = $ctx.Prompt
+        if ($p -and -not (@($prompts | Where-Object { $_.Id -eq $p.Id }).Count)) {
+            [void]$prompts.Add($p)
+            if ($answer.Count -gt 0) { $ctx.PromptAnswer = @{ Id = $p.Id; Choice = $answer[[Math]::Min($prompts.Count, $answer.Count) - 1] } }
+        }
+    }
     while ((Get-Date) -lt $deadline -and -not $h.IsCompleted) {
+        . $answerPrompt
         if (& $until $ctx) { break }
         Start-Sleep -Milliseconds 200
     }
-    Start-Sleep -Milliseconds $settleMs
+    $settleEnd = (Get-Date).AddMilliseconds($settleMs)
+    while ((Get-Date) -lt $settleEnd) { . $answerPrompt; Start-Sleep -Milliseconds 100 }
     $ctx.Stop = $true
     $null = $h.AsyncWaitHandle.WaitOne(15000)
     $errors = @($ps.Streams.Error | ForEach-Object { [string]$_ })
     try { [void]$ps.EndInvoke($h) } catch { $errors += $_.Exception.Message }
     $ps.Dispose(); $rs.Close(); $rs.Dispose()
-    return @{ Ctx = $ctx; Errors = $errors; Log = (Get-EngineLog $env) }
+    return @{ Ctx = $ctx; Errors = $errors; Log = (Get-EngineLog $env); Prompts = @($prompts) }
 }
 function Get-EngineLog($env) {
     $f = Get-ChildItem -LiteralPath $env.Log -Filter 'Cloudsync_Agent_*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1

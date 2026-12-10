@@ -94,37 +94,16 @@ Describe '既存ファイルの上書き：オン' {
         $r.Log | Should -Match 'コピー元の更新日時がコピー先より新しくないため上書きしません: a\.txt'
     }
 
-    It '分割フォルダーへ移動済みのファイルは、移動先を上書きする（元の場所には作らない）' {
-        Set-TestFile "$($e.Dst)\a_001\a.txt" 'OLD1' $T0
-        Set-TestFile "$($e.Src)\a.txt" 'NEW1' $T0.AddDays(1)
-        $r = Invoke-TestEngine $e (New-EngineTask $e $On) $DoneOrPass
-        $r.Ctx.Copied | Should -Be 1
-        Get-TestFile "$($e.Dst)\a_001\a.txt" | Should -Be 'NEW1'
-        Test-Path -LiteralPath "$($e.Dst)\a.txt" | Should -BeFalse
-        $r.Log | Should -Match ('移動先を上書き: ' + [regex]::Escape("$($e.Dst)\a_001\a.txt"))
-    }
-
-    It '移動済みのファイルが最新なら送らない（重複スキップがオフでも再送しない）' {
-        Set-TestFile "$($e.Dst)\a_001\a.txt" 'SAME' $T0
-        Set-TestFile "$($e.Src)\a.txt" 'SAME' $T0
-        Set-TestFile "$($e.Src)\b.txt" 'B' $T0
-        $r = Invoke-TestEngine $e (New-EngineTask $e $On) { param($c) $c.Copied -ge 1 }
-        $r.Ctx.Copied | Should -Be 1      # b.txt のみ
-        Test-Path -LiteralPath "$($e.Dst)\a.txt" | Should -BeFalse
-    }
-
-    It '同名ファイルが複数ある場合は、どれも上書きせず元の場所へ送る' {
-        Set-TestFile "$($e.Dst)\x\a.txt" 'X' $T0
-        Set-TestFile "$($e.Dst)\y\a.txt" 'Y' $T0
+    It 'コピー先で別のフォルダーへ移したファイルは追跡せず、元の場所へ送る（重複は許容）' {
+        Set-TestFile "$($e.Dst)\moved\a.txt" 'OLD1' $T0
         Set-TestFile "$($e.Src)\a.txt" 'NEW1' $T0.AddDays(1)
         $r = Invoke-TestEngine $e (New-EngineTask $e $On) $DoneOrPass
         $r.Ctx.Copied | Should -Be 1
         Get-TestFile "$($e.Dst)\a.txt" | Should -Be 'NEW1'
-        Get-TestFile "$($e.Dst)\x\a.txt" | Should -Be 'X'
-        Get-TestFile "$($e.Dst)\y\a.txt" | Should -Be 'Y'
+        Get-TestFile "$($e.Dst)\moved\a.txt" | Should -Be 'OLD1'
     }
 
-    It '別のコピー元ファイルの送信先にある同名ファイルは、移動済みとみなさない' {
+    It '別の場所にある同名ファイルは上書きしない' {
         Set-TestFile "$($e.Src)\other\a.txt" 'OTHER' $T0
         Set-TestFile "$($e.Dst)\other\a.txt" 'OTHER' $T0
         Set-TestFile "$($e.Src)\a.txt" 'NEW1' $T0.AddDays(1)
@@ -134,15 +113,14 @@ Describe '既存ファイルの上書き：オン' {
         Get-TestFile "$($e.Dst)\other\a.txt" | Should -Be 'OTHER'
     }
 
-    It '重複スキップ「ファイル名＋サイズ」でも、移動済みの古い版は重複扱いにせず上書きする' {
-        Set-TestFile "$($e.Dst)\a_001\a.txt" 'OLD1' $T0
+    It '上書きは同じ場所のファイルが対象で、重複スキップ「ファイル名＋サイズ」より優先する' {
+        Set-TestFile "$($e.Dst)\a.txt" 'OLD1' $T0
         Set-TestFile "$($e.Src)\a.txt" 'NEW1' $T0.AddDays(1)
         $r = Invoke-TestEngine $e (New-EngineTask $e @{ OverwriteNewerEnabled = $true; DupSkipEnabled = $true; DupMatchMode = 'NameSize' }) $DoneOrPass
         $r.Ctx.Dup | Should -Be 0
         $r.Ctx.Copied | Should -Be 1
-        Get-TestFile "$($e.Dst)\a_001\a.txt" | Should -Be 'NEW1'
+        Get-TestFile "$($e.Dst)\a.txt" | Should -Be 'NEW1'
     }
-
     It '上書き後に同じファイルを再判定しても送り直さない' {
         Set-TestFile "$($e.Dst)\a.txt" 'OLD1' $T0
         Set-TestFile "$($e.Src)\a.txt" 'NEW1' $T0.AddDays(1)

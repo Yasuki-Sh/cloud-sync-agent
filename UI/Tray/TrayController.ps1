@@ -133,6 +133,8 @@ $timer.Add_Tick({
     if ($form.Visible) { Update-MainStatus }
     if ($mgr.Visible) { Refresh-TaskList }
     Update-Tray
+    # ジョブ完了時の再送の確認（ダイアログ表示中は次の確認を出さない）
+    Show-PendingResendPrompts
 })
 # 二重起動時の「画面を前面へ」要求を受け取る
 $showTimer = New-Object System.Windows.Forms.Timer

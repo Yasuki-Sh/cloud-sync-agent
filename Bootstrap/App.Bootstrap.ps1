@@ -22,7 +22,7 @@ $UiFile       = Join-Path $InstanceDir 'ui.json'
 $ErrorLog     = Join-Path $InstanceDir 'app_error.log'
 $IconFile     = Join-Path $DataRoot "$AppName.ico"
 $LegacyConfig = Join-Path $ScriptDir 'config.json'      # v9 の設定ファイル（移行用）
-$ErrorStates  = @('認証エラーで停止', '異常終了', 'ジョブ未登録')
+$ErrorStates  = @('認証エラーで停止', '異常終了', 'ジョブ未登録', 'フォルダー件数上限で停止')
 $DupModes     = @('NameSizeTime', 'NameSize', 'Hash')
 $DupModeNames = @('ファイル名＋サイズ＋更新日時（推奨）', 'ファイル名＋サイズ', 'SHA-256（厳密・低速）')
 

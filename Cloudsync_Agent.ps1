@@ -37,6 +37,7 @@ $script:ModuleOrder = @(
     'UI\Main\MainController.ps1',
     'UI\Tasks\TaskManager.ps1',
     'UI\Support\SupportTools.ps1',
+    'UI\Main\ResendDialog.ps1',
     'UI\Tray\TrayController.ps1',
     'UI\Main\WindowLayout.ps1',
     'Bootstrap\StartApplication.ps1'

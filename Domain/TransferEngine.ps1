@@ -29,11 +29,12 @@ $EngineBody = {
     $DupMode                = [string]$cfg.DupMatchMode
     if (@('NameSizeTime', 'NameSize', 'Hash') -notcontains $DupMode) { $DupMode = 'NameSizeTime' }
     $DupRefreshSec          = [Math]::Max(1, [int]$cfg.DupIndexRefreshMinutes) * 60
-    # コピー元の更新日時が新しくなったファイルは上書きする（移動済みのコピーも上書き）。
-    # 無効（既定）の場合、コピー先に既にあるファイルは一切上書きしない
+    # コピー元の更新日時が新しくなったファイルは、同じ場所のコピー先を上書きする。
+    # 無効（既定）の場合、コピー先に既にあるファイルは一切上書きしない。
+    #（SecureSAMBA は自動で分割しないため、移動されたファイルは追跡しない。重複は許容する）
     $OverwriteNewer         = [bool]$cfg.OverwriteNewerEnabled
-    # コピー先一覧は、重複スキップと移動済みファイルの上書きで使う
-    $UseIndex               = $DupSkip -or $OverwriteNewer
+    # コピー先一覧は重複スキップで使う
+    $UseIndex               = $DupSkip
     $DupTimeToleranceTicks  = [int64]20000000      # 更新日時の許容差（2秒。SMB の時刻精度差を吸収）
     # コピー先の各フォルダー直下（ファイル＋フォルダー）の最大件数。0 は無制限。
     # SecureSAMBA は 1 フォルダー 3000 件を超えると受け入れないため、超える分は送らず PASS にする
@@ -53,6 +54,7 @@ $EngineBody = {
     $BusySleepMs  = 150        # スキャン中の待機
     $IdleSleepMs  = 500        # 処理がないときの待機
     $DoneMax      = 500000     # 判定済みとして記憶する上限（超えたら記憶をリセット）
+    $PassItemsMax = 10000      # 再送の確認用に覚える PASS ファイルの上限（ジョブごと）
     $LogFlushSec  = 5          # ログをまとめて書き込む間隔
 
     # ---------- ログ（まとめて書き込み） ----------
@@ -134,6 +136,14 @@ $EngineBody = {
                 @{ Name = 'コピー先'; Path = $dst; Enabled = [bool]$r.DestAuthEnabled;   User = [string]$r.DestUser;   Enc = [string]$r.DestPassword }
             )
             Ready        = $false
+            Halted       = $false      # コピー先フォルダーの件数上限で停止したジョブ（再送を選ぶか、タスクの再開始まで処理しない）
+            HaltInfo     = $null       # 停止の原因 @{ Folder; Count; Rel }
+            Declined     = $false      # 停止後の確認で「再送しない」を選んだ
+            PassItems    = (New-Object System.Collections.ArrayList)   # 確認待ちの PASS ファイル @{ Rel; Reason }
+            Force        = @{}         # 再送を選んだファイル（相対パス → 'Resend' / 'Split'）
+            SplitMode    = $false      # 件数上限のフォルダーは分割フォルダーへ送る（「フォルダーを分割して再送」選択後）
+            Asking       = $false      # 再送の確認を画面へ出している
+            LastIdleChk  = [datetime]::MinValue
             Warned       = $false
             Watcher      = $null
             NeedScan     = $true
@@ -185,16 +195,17 @@ $EngineBody = {
         return $full.Substring($route.Src.Length + 1)
     }
     function Write-Status {
-        $ready = 0
-        foreach ($rt in $Routes) { if ($rt.Ready) { $ready++ } }
+        $ready = 0; $halted = 0
+        foreach ($rt in $Routes) { if ($rt.Halted) { $halted++ } elseif ($rt.Ready) { $ready++ } }
         $Ctx.State      = $script:State
+        $Ctx.Halted     = $halted
         $Ctx.Queue      = $Queue.Count
         $Ctx.Copied     = $script:CopiedCount
         $Ctx.Passed     = $script:PassCount
         $Ctx.Dup        = $script:DupCount
         $Ctx.Errors     = $script:ErrorCount
         $Ctx.LastCopied = $script:LastCopied
-        $Ctx.Ready      = '{0}/{1}' -f $ready, $Routes.Count
+        $Ctx.Ready      = $(if ($halted -gt 0) { '{0}/{1}（件数上限で停止 {2}）' -f $ready, $Routes.Count, $halted } else { '{0}/{1}' -f $ready, $Routes.Count })
         $Ctx.Updated    = Get-Date
     }
     function Save-Queue {
@@ -299,41 +310,27 @@ $EngineBody = {
         if (-not $di.Exists) { return $null }
         return @{ Path = $path; Length = $di.Length; Ticks = $di.LastWriteTimeUtc.Ticks }
     }
-    # SecureSAMBA の分割フォルダー等へ移動済みのコピーを探す（上書きオプション有効時のみ）。
-    #   コピー先一覧から同名ファイルを探し、別のコピー元ファイルの送信先に当たるものは除く。
-    #   1 件に絞れた場合だけ返す（複数ある場合はどれか判断できないため $null）
-    function Find-MovedCopy($route, [System.IO.FileInfo]$fi, [string]$dst, [switch]$Live) {
-        if (-not $OverwriteNewer -or -not $route.DupIndex) { return $null }
-        $list = $route.DupIndex[$fi.Name]
-        if ($null -eq $list) { return $null }
-        $found = @()
-        foreach ($e in @($list)) {
-            if ([string]::Equals($e.Path, $dst, [StringComparison]::OrdinalIgnoreCase)) { continue }
-            if (-not $e.Path.StartsWith($route.Dst + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
-            $otherSrc = [System.IO.Path]::Combine($route.Src, $e.Path.Substring($route.Dst.Length + 1))
-            if ([System.IO.File]::Exists($otherSrc)) { continue }      # 別のコピー元ファイルのコピー
-            $found += $e
-        }
-        if ($found.Count -ne 1) { return $null }
-        if ($Live) { return (Get-DstEntry $route $found[0].Path -Live) }
-        return @{ Path = $found[0].Path; Length = $found[0].Length; Ticks = $found[0].Ticks }
-    }
-    # 送信するか・どこへ送るかを決める。
+    # 送信するか・どこへ送るかを決める（送信先はコピー元と同じ相対パスのみ）。
     #   Action: Send（送る）/ Current（コピー先が最新のため何もしない）/ Pass（上書きしない設定のため送らない）
-    #   Target: 送信先パス、Overwrite: 既存ファイルの上書きか、Moved: 移動先を上書きするか
+    #   Target: 送信先パス、Overwrite: 既存ファイルの上書きか
     function Resolve-SendTarget($route, [System.IO.FileInfo]$fi, [string]$rel, [switch]$Live) {
         $dst = [System.IO.Path]::Combine($route.Dst, $rel)
         $cur = Get-DstEntry $route $dst -Live:$Live
-        $moved = $false
-        if (-not $cur) {
-            $cur = Find-MovedCopy $route $fi $dst -Live:$Live
-            $moved = [bool]$cur
-        }
-        if (-not $cur) { return @{ Action = 'Send'; Target = $dst; Overwrite = $false; Moved = $false } }
+        if (-not $cur) { return @{ Action = 'Send'; Target = $dst; Overwrite = $false } }
         $srcTicks = $fi.LastWriteTimeUtc.Ticks
         $newer = ($srcTicks -gt $cur.Ticks + $DupTimeToleranceTicks)
         if (-not $newer -and $cur.Length -eq $fi.Length) { return @{ Action = 'Current'; Target = $cur.Path } }
-        if ($OverwriteNewer -and $newer) { return @{ Action = 'Send'; Target = $cur.Path; Overwrite = $true; Moved = $moved } }
+        # 確認ダイアログで再送を選んだファイル
+        $force = $route.Force[$rel]
+        if ($force -eq 'Resend') { return @{ Action = 'Send'; Target = $cur.Path; Overwrite = $true } }
+        if ($force -eq 'Split') {
+            # 既存ファイルは残し、分割フォルダーへ送る（判定は送信直前に実ファイルで行う）
+            if (-not $Live) { return @{ Action = 'Send'; Target = $dst; Overwrite = $false } }
+            $sp = Get-SplitTarget $dst ([System.IO.Path]::GetDirectoryName($dst)) $fi
+            if (-not $sp) { return @{ Action = 'Pass'; Target = $cur.Path; Reason = '分割フォルダーを作れないため送信しません' } }
+            return @{ Action = $sp.Action; Target = $sp.Target; Overwrite = $false; Split = $true }
+        }
+        if ($OverwriteNewer -and $newer) { return @{ Action = 'Send'; Target = $cur.Path; Overwrite = $true } }
         $why = $(if ($OverwriteNewer) { 'コピー元の更新日時がコピー先より新しくないため上書きしません' } else { '既存ファイルを上書きしない設定のため送信しません' })
         return @{ Action = 'Pass'; Target = $cur.Path; Reason = $why }
     }
@@ -341,7 +338,44 @@ $EngineBody = {
         if (Add-Done $sig) {
             $script:PassCount++
             Write-Log 'PASS' ("[{0}] {1}: {2} （既存: {3}）" -f $route.Name, $decision.Reason, $rel, $decision.Target)
+            Add-PassItem $route $rel $decision.Reason
         }
+    }
+    # ジョブの完了時に再送を確認するため、PASS にしたファイルを覚えておく
+    function Add-PassItem($route, [string]$rel, [string]$reason) {
+        if ($route.PassItems.Count -ge $PassItemsMax) { return }
+        foreach ($p in $route.PassItems) { if ($p.Rel -eq $rel) { $p.Reason = $reason; return } }
+        [void]$route.PassItems.Add(@{ Rel = $rel; Reason = $reason })
+    }
+    # 「フォルダーを分割して再送」の送信先。$folder（件数上限・同名ファイルのあるフォルダー）と同じ階層に
+    # 「フォルダー名_002」「_003」… を作り、その中の同じ相対位置へ送る。
+    #   戻り値: @{ Action = 'Send'; Target } / @{ Action = 'Current'; Target }（分割先に同じファイルがある）/ $null（空きなし）
+    function Get-SplitTarget([string]$dst, [string]$folder, [System.IO.FileInfo]$fi) {
+        $folder = $folder.TrimEnd('\')
+        $rest = $dst.Substring($folder.Length).TrimStart('\')
+        $parent = [System.IO.Path]::GetDirectoryName($folder)
+        for ($i = 2; $i -le 999; $i++) {
+            $alt = '{0}_{1:000}' -f $folder, $i
+            $target = [System.IO.Path]::Combine($alt, $rest)
+            $cur = [System.IO.FileInfo]::new($target)
+            if ($cur.Exists) {
+                $newer = ($fi.LastWriteTimeUtc.Ticks -gt $cur.LastWriteTimeUtc.Ticks + $DupTimeToleranceTicks)
+                if (-not $newer -and $cur.Length -eq $fi.Length) { return @{ Action = 'Current'; Target = $target } }
+                continue                                     # 別の版がある：次の分割フォルダーへ
+            }
+            if ([System.IO.Directory]::Exists($alt)) {
+                if (-not (Test-DestDirFull $target)) { return @{ Action = 'Send'; Target = $target } }
+                continue
+            }
+            # 分割フォルダーを新しく作る：親フォルダーに空きが必要
+            if ($DestDirMax -gt 0 -and $parent) {
+                $n = 0
+                try { $n = Get-DirEntryCount $parent } catch { }
+                if ($n -ge $DestDirMax) { return $null }
+            }
+            return @{ Action = 'Send'; Target = $target }
+        }
+        return $null
     }
     # 一致する既存ファイルのパスを返す（なければ $null）。本来の送信先パス自体は対象外
     function Find-Duplicate($route, [System.IO.FileInfo]$fi, [string]$selfDst) {
@@ -406,25 +440,28 @@ $EngineBody = {
         if ($fi.Name -like '~$*' -or $fi.Extension -in @('.tmp', '.partial', '.crdownload', '.csa_tmp')) { return }
         $key = '{0}|{1}' -f $route.Id, $rel
         $sig = Get-FileSig $key $fi
-        if ($Done.Contains($sig)) { return }                      # 判定済み：通信せずに飛ばす
+        $forced = $route.Force.ContainsKey($rel)                  # 確認ダイアログで再送を選んだファイル
+        if ($forced) { [void]$Done.Remove($sig) }
+        elseif ($Done.Contains($sig)) { return }                  # 判定済み：通信せずに飛ばす
         if ($QueueIndex.Contains($key)) {
             if ($delaySec -gt 0) {
                 foreach ($q in $Queue) { if ($q.Key -eq $key) { $q.NextTry = (Get-Date).AddSeconds($delaySec); break } }
             }
             return
         }
-        if ($fi.Length -gt $MaxFileSizeBytes) {
+        if ($fi.Length -gt $MaxFileSizeBytes -and -not $forced) {
             if (Add-Done $sig) {
                 $script:PassCount++
                 Write-Log 'PASS' ("[{0}] サイズ超過のため送信しません: {1} ({2:N1} MB > {3} MB)" -f $route.Name, $rel, ($fi.Length / 1MB), ($MaxFileSizeBytes / 1MB))
+                Add-PassItem $route $rel 'サイズ超過'
             }
             return
         }
         $dst = [System.IO.Path]::Combine($route.Dst, $rel)
         $decision = Resolve-SendTarget $route $fi $rel
-        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); return }
-        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $rel $decision $sig; return }
-        if ($DupSkip -and -not $decision.Overwrite) {
+        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); $route.Force.Remove($rel); return }
+        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $rel $decision $sig; $route.Force.Remove($rel); return }
+        if ($DupSkip -and -not $decision.Overwrite -and -not $forced) {
             $found = Find-Duplicate $route $fi $dst
             if ($found) {
                 if (Add-Done $sig) {
@@ -538,7 +575,7 @@ $EngineBody = {
     # 接続できていないジョブを30秒ごとに再確認（ほかのジョブは止めずに処理を続ける）
     function Update-Routes {
         foreach ($route in $Routes) {
-            if ($route.Ready) { continue }
+            if ($route.Ready -or $route.Halted) { continue }
             if (((Get-Date) - $route.LastTry).TotalSeconds -lt $ReconnectSec) { continue }
             $route.LastTry = Get-Date
             Connect-Route $route
@@ -555,6 +592,96 @@ $EngineBody = {
                 Write-Log 'WARN' "[$($route.Name)] コピー元またはコピー先にアクセスできません。$($ReconnectSec)秒ごとに再確認します。"
             }
         }
+    }
+    # コピー先フォルダーの件数上限に達したジョブを停止する（ほかのジョブは処理を続ける）。
+    # 送れなかったファイルはキューに残し、再送するかを画面で確認する
+    function Set-RouteHalted($route, $full, [string]$rel) {
+        $route.Halted = $true
+        $route.Declined = $false
+        $route.SplitMode = $false
+        $route.HaltInfo = @{ Folder = $full.Folder; Count = $full.Count; Rel = $rel }
+        Stop-RouteWatcher $route
+        Reset-RouteWork $route
+        $script:ErrorCount++
+        Write-Log 'ERROR' ("[{0}] コピー先フォルダーの件数が上限({1} 件)に達したため、このジョブを停止します。（フォルダー: {2}、現在 {3} 件、送信できなかったファイル: {4}）" -f $route.Name, $DestDirMax, $full.Folder, $full.Count, $rel)
+        $others = @($Routes | Where-Object { -not $_.Halted }).Count
+        if ($others -gt 0) { Write-Log 'INFO' ("[{0}] ほかのジョブ（{1} 件）は処理を続けます。" -f $route.Name, $others) }
+    }
+
+    # ---------- ジョブ完了時の再送確認 ----------
+    #   件数上限で停止したジョブ、またはスキャンと送信を終えたジョブに PASS ファイルがあれば、
+    #   画面へ確認を出す（Ctx.Prompt）。画面は選択を Ctx.PromptAnswer に書き込む。
+    #   選択: Split（フォルダーを分割して再送）/ Resend（再送）/ Skip（再送しない）
+    function Get-RouteQueueItems($route) { @($Queue | Where-Object { $_.RouteId -eq $route.Id }) }
+    function Test-RouteFinished($route) {
+        if ($route.Halted) { return (-not $route.Declined) }
+        if ($route.PassItems.Count -eq 0 -or -not $route.Ready) { return $false }
+        if ($route.Walker -or $route.Pending.Count -gt 0 -or $route.NeedScan -or $route.Overflow -or $route.IdxWalker) { return $false }
+        if (((Get-Date) - $route.LastIdleChk).TotalSeconds -lt 1) { return $false }
+        $route.LastIdleChk = Get-Date
+        return ((Get-RouteQueueItems $route).Count -eq 0)
+    }
+    function Request-ResendPrompts {
+        if ($Ctx.Prompt) { return }                    # 1 件ずつ確認する
+        foreach ($route in $Routes) {
+            if ($route.Asking -or -not (Test-RouteFinished $route)) { continue }
+            $items = New-Object System.Collections.ArrayList
+            foreach ($p in $route.PassItems) { [void]$items.Add(('{0}（PASS: {1}）' -f $p.Rel, $p.Reason)) }
+            $unsent = 0
+            if ($route.Halted) {
+                foreach ($q in (Get-RouteQueueItems $route)) {
+                    $unsent++
+                    if ($items.Count -lt 1000) { [void]$items.Add(('{0}（未送信）' -f $q.Rel)) }
+                }
+            }
+            $route.Asking = $true
+            $Ctx.Prompt = @{
+                Id = [guid]::NewGuid().ToString('N'); TaskName = $TaskName; RouteId = $route.Id; RouteName = $route.Name
+                Halted = [bool]$route.Halted; Folder = $(if ($route.HaltInfo) { $route.HaltInfo.Folder } else { '' }); Max = $DestDirMax
+                PassCount = $route.PassItems.Count; Unsent = $unsent; Items = [string[]]$items
+            }
+            Write-Log 'INFO' ("[{0}] ジョブが{1}ため、再送するかを確認します（PASS {2} 件、未送信 {3} 件）。" -f $route.Name, $(if ($route.Halted) { '件数上限で停止した' } else { '完了した' }), $route.PassItems.Count, $unsent)
+            return
+        }
+    }
+    function Receive-ResendAnswer {
+        $a = $Ctx.PromptAnswer
+        $p = $Ctx.Prompt
+        if (-not $a -or -not $p -or $a.Id -ne $p.Id) { return }
+        $Ctx.PromptAnswer = $null
+        $Ctx.Prompt = $null
+        $route = $RouteById[[string]$p.RouteId]
+        if (-not $route) { return }
+        $route.Asking = $false
+        $choice = [string]$a.Choice
+        $label = @{ Split = 'フォルダーを分割して再送'; Resend = '再送'; Skip = '再送しない' }[$choice]
+        if (-not $label) { $choice = 'Skip'; $label = '再送しない' }
+        Write-Log 'INFO' ("[{0}] 再送の確認: 「{1}」が選ばれました。" -f $route.Name, $label)
+        $passRels = @($route.PassItems | ForEach-Object { $_.Rel })
+        $route.PassItems.Clear()
+        if ($choice -eq 'Skip') {
+            if ($route.Halted) {
+                $dropped = 0
+                foreach ($q in (Get-RouteQueueItems $route)) { Remove-FromQueue $q; $dropped++ }
+                $route.Declined = $true
+                Write-Log 'INFO' ("[{0}] 未送信の {1} 件をキューから外し、このジョブは停止したままにします（タスクの再開始で再開）。" -f $route.Name, $dropped)
+            }
+            return
+        }
+        foreach ($rel in $passRels) { $route.Force[$rel] = $choice }
+        $DirCounts.Clear()          # コピー先で件数を減らした場合に備え、フォルダーの件数を数え直す
+        if ($route.Halted) {
+            $route.Halted = $false
+            $route.SplitMode = ($choice -eq 'Split')
+            $route.HaltInfo = $null
+            Start-RouteWatcher $route
+        }
+        # 再送するファイルをキューへ入れ直す（入りきらない分はスキャンで追加）
+        foreach ($rel in $passRels) {
+            $src = [System.IO.Path]::Combine($route.Src, $rel)
+            if ([System.IO.File]::Exists($src)) { Add-ToQueue $route ([System.IO.FileInfo]::new($src)) }
+        }
+        $route.NeedScan = $true
     }
     function Set-RouteDisconnected($route) {
         $route.Ready = $false
@@ -593,8 +720,8 @@ $EngineBody = {
         foreach ($q in $Queue) {
             if ($q.NextTry -gt $now) { continue }
             $rt = $RouteById[$q.RouteId]
-            if (-not $rt.Ready) { continue }
-            if ($UseIndex -and -not $rt.DupIndex) { continue }     # コピー先一覧ができるまで送信しない（重複・移動済みの誤判定防止）
+            if (-not $rt.Ready -or $rt.Halted) { continue }
+            if ($UseIndex -and -not $rt.DupIndex) { continue }     # コピー先一覧ができるまで送信しない（重複の誤送信防止）
             $item = $q
             break
         }
@@ -611,7 +738,8 @@ $EngineBody = {
             return
         }
         $fi = [System.IO.FileInfo]::new($src)
-        if ($fi.Length -gt $MaxFileSizeBytes) { Remove-FromQueue $item; Add-ToQueue $route $fi; return }
+        $forceMode = $route.Force[$item.Rel]
+        if ($fi.Length -gt $MaxFileSizeBytes -and -not $forceMode) { Remove-FromQueue $item; Add-ToQueue $route $fi; return }
         # 書き込み直後のファイルは少し待つ（書き込み途中のコピーを防ぐ）
         if (($now - $fi.LastWriteTime).TotalSeconds -lt 2) { $item.NextTry = $now.AddSeconds($DebounceSec); return }
         if (Test-FileLocked $src) {
@@ -623,11 +751,11 @@ $EngineBody = {
         # 送信直前に実ファイルで送信先を決め直す（キューに入った後でコピー先に作られた・移動された場合や、
         # 前回のキューを復元した場合でも、上書きしない設定を守る）
         $decision = Resolve-SendTarget $route $fi $item.Rel -Live
-        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); Remove-FromQueue $item; return }
-        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $item.Rel $decision $sig; Remove-FromQueue $item; return }
+        if ($decision.Action -eq 'Current') { [void](Add-Done $sig); $route.Force.Remove($item.Rel); Remove-FromQueue $item; return }
+        if ($decision.Action -eq 'Pass') { Write-OverwritePass $route $item.Rel $decision $sig; $route.Force.Remove($item.Rel); Remove-FromQueue $item; return }
         $dst = $decision.Target
         # 送信直前にも重複を再確認（キューに入った後でコピー先へ移動・追加された場合に対応）
-        if ($DupSkip -and -not $decision.Overwrite) {
+        if ($DupSkip -and -not $decision.Overwrite -and -not $forceMode) {
             $found = Find-Duplicate $route $fi $dst
             if ($found) {
                 if (Add-Done $sig) {
@@ -638,15 +766,16 @@ $EngineBody = {
                 return
             }
         }
-        # コピー先フォルダーの件数上限（受け入れ拒否されるフォルダーへは送らない）
+        # コピー先フォルダーの件数上限（SecureSAMBA は超えると受け入れないため、このジョブを停止する）
         $full = Test-DestDirFull $dst
         if ($full) {
-            if (Add-Done $sig) {
-                $script:PassCount++
-                Write-Log 'PASS' ("[{0}] コピー先フォルダーの件数が上限({1} 件)に達しているため送信しません: {2} （フォルダー: {3}、現在 {4} 件）" -f $route.Name, $DestDirMax, $item.Rel, $full.Folder, $full.Count)
-            }
-            Remove-FromQueue $item
-            return
+            if (-not ($route.SplitMode -or $forceMode -eq 'Split')) { Set-RouteHalted $route $full $item.Rel; return }
+            # 「フォルダーを分割して再送」：上限のフォルダーと同じ階層の分割フォルダーへ送る
+            $sp = Get-SplitTarget $dst $full.Folder $fi
+            if (-not $sp) { Set-RouteHalted $route $full $item.Rel; return }
+            if ($sp.Action -eq 'Current') { [void](Add-Done $sig); $route.Force.Remove($item.Rel); Remove-FromQueue $item; return }
+            $dst = $sp.Target
+            $decision = @{ Action = 'Send'; Target = $dst; Overwrite = $false; Split = $true }
         }
         $growDir = Get-DestGrowDir $dst
         # 上書きで、一時ファイルを置くと上限を超えるフォルダーでは直接上書きする
@@ -670,7 +799,8 @@ $EngineBody = {
             if ($growDir) { Add-DirEntryCount $growDir 1 }
             $script:CopiedCount++
             $script:LastCopied = '[{0}] {1}' -f $route.Name, $item.Rel
-            $how = $(if ($decision.Moved) { ', 移動先を上書き: ' + $dst } elseif ($decision.Overwrite) { ', 上書き' } else { '' })
+            $how = $(if ($decision.Split) { ', 分割フォルダーへ送信: ' + $dst } elseif ($decision.Overwrite) { ', 上書き' } else { '' })
+            $route.Force.Remove($item.Rel)
             Write-Log 'COPY' ("[{0}] {1} ({2:N1} KB, 試行 {3} 回目{4})" -f $route.Name, $item.Rel, ($fi.Length / 1KB), $item.Attempts, $how)
             [void](Add-Done $sig)
             if ($UseIndex) { Add-IndexEntry $route.DupIndex $dst $fi; Add-IndexEntry $route.NewIndex $dst $fi }
@@ -693,7 +823,7 @@ $EngineBody = {
         ($MaxFileSizeBytes / 1MB), $MaxQueue, $MinSendIntervalSec, $RetryIntervalSec, $LockedRetryIntervalSec,
         $(if ($DupSkip) { "有効($($DupMode)、一覧更新 $($DupRefreshSec / 60)分)" } else { '無効' }))
     Write-Log 'INFO' ("設定: コピー先フォルダー内の最大件数={0} 既存ファイルの上書き={1}" -f $(if ($DestDirMax -gt 0) { "$($DestDirMax)件" } else { '無制限' }),
-        $(if ($OverwriteNewer) { 'コピー元が新しい場合のみ（移動済みも上書き）' } else { 'しない' }))
+        $(if ($OverwriteNewer) { 'コピー元が新しい場合のみ' } else { 'しない' }))
     foreach ($route in $Routes) {
         Write-Log 'INFO' "ジョブ [$($route.Name)] $($route.Src) → $($route.Dst)"
         foreach ($x in $ExcludeRoots) {
@@ -710,8 +840,12 @@ $EngineBody = {
             $busy = $false
             $waitIndex = $false
             $scanning = $false
+            Receive-ResendAnswer
+            Request-ResendPrompts
+            # すべてのジョブが件数上限で停止し、「再送しない」が選ばれたらタスクを停止する
+            if (@($Routes | Where-Object { -not ($_.Halted -and $_.Declined) }).Count -eq 0) { throw 'DIRFULL' }
             foreach ($route in $Routes) {
-                if (-not $route.Ready) { continue }
+                if (-not $route.Ready -or $route.Halted) { continue }
                 if ($UseIndex -and ($route.IdxWalker -or $route.NeedIndex -or ((Get-Date) - $route.DupBuilt).TotalSeconds -ge $DupRefreshSec)) {
                     Step-Index $route
                     $busy = $true
@@ -722,8 +856,13 @@ $EngineBody = {
                 if (Test-StopRequested) { break }
             }
             $anyReady = $false
-            foreach ($route in $Routes) { if ($route.Ready) { $anyReady = $true; break } }
-            if (-not $anyReady) {
+            $anyHalted = $false
+            foreach ($route in $Routes) {
+                if ($route.Halted) { $anyHalted = $true } elseif ($route.Ready) { $anyReady = $true }
+            }
+            if (-not $anyReady -and $anyHalted) {
+                $script:State = $(if ($Ctx.Prompt) { '件数上限で停止（再送の確認待ち）' } else { '件数上限で停止' })
+            } elseif (-not $anyReady) {
                 $script:State = 'フォルダー待機中'
             } elseif (-not (Test-InSchedule)) {
                 $script:State = '時間外（待機）'
@@ -741,6 +880,8 @@ $EngineBody = {
                     }
                 }
                 $script:State = $(if ($waitIndex) { 'コピー先を確認中' } elseif ($scanning) { '稼働中（スキャン中）' } else { '稼働中' })
+                if ($anyHalted) { $script:State += '・一部ジョブ停止' }
+                if ($Ctx.Prompt) { $script:State += '（再送の確認待ち）' }
             }
             if ($script:QueueDirty -and ((Get-Date) - $script:LastSave).TotalSeconds -ge 10) { Save-Queue }
             if (((Get-Date) - $script:LastFlush).TotalSeconds -ge $LogFlushSec) { Flush-Log }
@@ -751,6 +892,7 @@ $EngineBody = {
         $m = [string]$_.Exception.Message
         if ($m -eq 'AUTHFAIL')    { $script:FinalState = '認証エラーで停止' }
         elseif ($m -eq 'NOROUTE') { $script:FinalState = 'ジョブ未登録'; Write-Log 'ERROR' 'ジョブが登録されていません。' }
+        elseif ($m -eq 'DIRFULL') { $script:FinalState = 'フォルダー件数上限で停止' }
         else { Write-Log 'ERROR' "異常終了: $($m)"; $script:FinalState = '異常終了' }
     } finally {
         foreach ($route in $Routes) { Stop-RouteWatcher $route }
