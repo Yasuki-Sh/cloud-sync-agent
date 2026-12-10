@@ -22,7 +22,27 @@ $ShowEvent = New-Object System.Threading.EventWaitHandle($false, 'AutoReset', ("
 $guiNew = $false
 $GuiMutex = New-Object System.Threading.Mutex($true, ("Local\{0}_{1}_GUI" -f $AppName, $instKey), [ref]$guiNew)
 if (-not $guiNew) {
-    if (-not $Tray) { [void]$ShowEvent.Set() }
+    # 通常起動（VBS をダブルクリック等）では二重起動できない旨を警告し、OK 後に起動中の画面を前面に出す。
+    # トレイ起動（ログオン時の自動起動）では警告を出さずに終了する。
+    if (-not $Tray) {
+        $who = $(if ($InstanceName -eq 'Default') { $AppName } else { '{0}（インスタンス: {1}）' -f $AppName, $InstanceName })
+        $owner = $null
+        try {
+            # 非表示ウィンドウ（VBS から起動）でも前面に出るよう、最前面の透明なフォームを親にする
+            $owner = New-Object System.Windows.Forms.Form
+            $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.FormBorderStyle = 'None'
+            $owner.Opacity = 0; $owner.StartPosition = 'CenterScreen'; $owner.Size = New-Object System.Drawing.Size(1, 1)
+            $owner.Show(); $owner.Activate()
+            [void][System.Windows.Forms.MessageBox]::Show($owner,
+                ("{0} はすでに起動しています。`n二重起動はできません。`n`nOK を押すと、起動中の画面を表示します。" -f $who),
+                $AppName, 'OK', 'Warning')
+        } catch {
+            Write-AppError "二重起動の警告を表示できません: $($_.Exception.Message)"
+        } finally {
+            if ($owner) { $owner.Dispose() }
+        }
+        [void]$ShowEvent.Set()
+    }
     $script:ExitRequested = 0
     return
 }

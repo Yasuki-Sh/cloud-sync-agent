@@ -39,8 +39,28 @@ Describe '二重起動の防止（実プロセス）' {
             Copy-Item -Path (Join-Path $Root '*') -Destination $App -Recurse -Exclude 'Data', 'Tests', '.git'
         }
         $Inst = 'PesterDup' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-        function Start-App([string]$inst) {
-            Start-Process $PsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', ('"{0}"' -f (Join-Path $App 'Cloudsync_Agent.ps1')), '-InstanceName', $inst, '-Tray') -PassThru -WindowStyle Hidden
+        function Start-App([string]$inst, [switch]$NoTray) {
+            $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', ('"{0}"' -f (Join-Path $App 'Cloudsync_Agent.ps1')), '-InstanceName', $inst)
+            if (-not $NoTray) { $a += '-Tray' }
+            Start-Process $PsExe -ArgumentList $a -PassThru -WindowStyle Hidden
+        }
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        # 指定プロセスのメッセージボックス（#32770）を探す
+        function Find-Dialog([int]$processId, [int]$timeoutSec) {
+            $A = [System.Windows.Automation.AutomationElement]
+            $cond = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $processId)
+            $deadline = (Get-Date).AddSeconds($timeoutSec)
+            while ((Get-Date) -lt $deadline) {
+                foreach ($w in $A::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)) {
+                    if ($w.Current.ClassName -eq '#32770') { return $w }
+                    # 親（最前面の透明フォーム）の子として見える場合
+                    foreach ($c in $w.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+                        if ($c.Current.ClassName -eq '#32770') { return $c }
+                    }
+                }
+                Start-Sleep -Milliseconds 300
+            }
+            return $null
         }
         $First = Start-App $Inst
         $deadline = (Get-Date).AddSeconds(30)
@@ -62,6 +82,31 @@ Describe '二重起動の防止（実プロセス）' {
         $exited | Should -BeTrue
         $p.ExitCode | Should -Be 0
         $First.HasExited | Should -BeFalse
+    }
+    It '通常起動（VBS 相当）の 2 つ目は「二重起動はできません」と警告し、OK で終了する' {
+        $p = Start-App $Inst -NoTray
+        try {
+            $dlg = Find-Dialog $p.Id 30
+            $dlg | Should -Not -BeNullOrEmpty
+            $dlg.Current.Name | Should -Be 'Cloudsync_Agent'
+            $texts = @($dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join "`n"
+            $texts | Should -Match 'すでに起動しています'
+            $texts | Should -Match '二重起動はできません'
+            # OK ボタンは UI Automation の Invoke に対応していないため、ボタンへ BM_CLICK を送って押す
+            if (-not ('CsaTestWin' -as [type])) {
+                Add-Type 'using System; using System.Runtime.InteropServices; public static class CsaTestWin { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+            }
+            $btn = $dlg.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+                (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Button')))
+            $btn | Should -Not -BeNullOrEmpty
+            $btn.Current.Name | Should -Be 'OK'
+            [void][CsaTestWin]::PostMessage([IntPtr]$btn.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $p.WaitForExit(15000) | Should -BeTrue
+            $p.ExitCode | Should -Be 0
+            $First.HasExited | Should -BeFalse
+        } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        }
     }
     It '起動エラーを記録していない' {
         Get-ChildItem -Path (Join-Path $App 'Data') -Recurse -Filter 'app_error.log' -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
