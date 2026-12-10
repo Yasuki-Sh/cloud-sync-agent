@@ -41,7 +41,12 @@
         return @{ Ctx = $ctx; Errors = $errors }
     }
 
-    function New-Task([string]$src, [string]$dst, [string]$logDir) {
+    function New-Task([string]$src, [string]$dst, [string]$logDir, [hashtable]$extra = @{}) {
+        $t = New-TaskBase $src $dst $logDir
+        foreach ($k in $extra.Keys) { $t[$k] = $extra[$k] }
+        $t
+    }
+    function New-TaskBase([string]$src, [string]$dst, [string]$logDir) {
         @{
             Id = 't1'; Name = 'テスト'; AutoStart = $false
             Routes = @(@{ Id = 'r1'; Name = 'ジョブ1'; SourceRoot = $src; SourceAuthEnabled = $false; SourceUser = ''; SourcePassword = ''
@@ -136,6 +141,83 @@ Describe '転送エンジン（実ファイル）' {
         $r.Ctx.Copied | Should -Be 1
         $r.Ctx.Errors | Should -BeGreaterOrEqual 1
         Test-Path -LiteralPath (Join-Path $dst 'z.txt') | Should -BeTrue
+    }
+
+    Context 'コピー先フォルダー内の最大件数' {
+        BeforeEach {
+            function Get-LogText { Get-Content -LiteralPath (Get-ChildItem -LiteralPath $logDir -Filter '*.log')[0].FullName -Raw -Encoding UTF8 }
+        }
+
+        It '上限に達したフォルダーへは送らず PASS としてログに残す' {
+            1..3 | ForEach-Object { New-TestFile (Join-Path $dst "e$_.txt") 'E' }
+            New-TestFile (Join-Path $src 'a.txt') 'A'
+
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3 }) @($appData) $taskDir { param($c) $c.Passed -ge 1 }
+
+            $r.Ctx.Passed | Should -Be 1
+            $r.Ctx.Copied | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $dst 'a.txt') | Should -BeFalse
+            Get-LogText | Should -Match '\[PASS\] .*上限\(3 件\).*a\.txt'
+        }
+
+        It '送信で増えた件数も数え、上限を超える分だけ PASS にする' {
+            1..5 | ForEach-Object { New-TestFile (Join-Path $src "f$_.txt") 'F' }
+
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3 }) @($appData) $taskDir { param($c) ($c.Copied + $c.Passed) -ge 5 }
+
+            $r.Ctx.Copied | Should -Be 3
+            $r.Ctx.Passed | Should -Be 2
+            @(Get-ChildItem -LiteralPath $dst).Count | Should -Be 3
+        }
+
+        It 'サブフォルダーは別に数え、新しいフォルダーの作成も 1 件として数える' {
+            New-Item -ItemType Directory -Path (Join-Path $dst 'sub') | Out-Null
+            1..2 | ForEach-Object { New-TestFile (Join-Path $dst "e$_.txt") 'E' }      # ルート: sub + 2 = 3 件（上限）
+            New-TestFile (Join-Path $src 'sub\x.txt') 'X'                               # sub は 0 件 → 送れる
+            New-TestFile (Join-Path $src 'new\y.txt') 'Y'                               # new をルートに作る必要 → PASS
+
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3 }) @($appData) $taskDir { param($c) $c.Copied -ge 1 -and $c.Passed -ge 1 }
+
+            $r.Ctx.Copied | Should -Be 1
+            $r.Ctx.Passed | Should -Be 1
+            Test-Path -LiteralPath (Join-Path $dst 'sub\x.txt') | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $dst 'new') | Should -BeFalse
+        }
+
+        It '上限ちょうどのフォルダーでも既存ファイルの上書きは送る（一時ファイルで上限を超えない）' {
+            New-TestFile (Join-Path $dst 'a.txt') 'OLD'
+            1..2 | ForEach-Object { New-TestFile (Join-Path $dst "e$_.txt") 'E' }
+            New-TestFile (Join-Path $src 'a.txt') 'NEW-CONTENT'
+            (Get-Item -LiteralPath (Join-Path $src 'a.txt')).LastWriteTime = (Get-Date).AddMinutes(-1)
+
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 3 }) @($appData) $taskDir { param($c) $c.Copied -ge 1 }
+
+            $r.Ctx.Copied | Should -Be 1
+            $r.Ctx.Passed | Should -Be 0
+            (Get-Content -LiteralPath (Join-Path $dst 'a.txt') -Raw).Trim() | Should -Be 'NEW-CONTENT'
+            @(Get-ChildItem -LiteralPath $dst).Count | Should -Be 3
+        }
+
+        It '0 は無制限' {
+            1..3 | ForEach-Object { New-TestFile (Join-Path $dst "e$_.txt") 'E' }
+            New-TestFile (Join-Path $src 'a.txt') 'A'
+
+            $r = Invoke-Engine (New-Task $src $dst $logDir @{ DestFolderMaxEntries = 0 }) @($appData) $taskDir { param($c) $c.Copied -ge 1 }
+
+            $r.Ctx.Copied | Should -Be 1
+            $r.Ctx.Passed | Should -Be 0
+        }
+
+        It '設定が無い旧設定では 3000 件を上限にする' {
+            $t = New-Task $src $dst $logDir
+            $t.Remove('DestFolderMaxEntries')
+            New-TestFile (Join-Path $src 'a.txt') 'A'
+
+            $r = Invoke-Engine $t @($appData) $taskDir { param($c) $c.Copied -ge 1 }
+
+            $r.Ctx.Copied | Should -Be 1
+            Get-LogText | Should -Match 'コピー先フォルダー内の最大件数=3000件'
+        }
     }
 
     It 'コピー先に同じファイルがあれば送信しない' {

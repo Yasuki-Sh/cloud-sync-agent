@@ -30,6 +30,11 @@ $EngineBody = {
     if (@('NameSizeTime', 'NameSize', 'Hash') -notcontains $DupMode) { $DupMode = 'NameSizeTime' }
     $DupRefreshSec          = [Math]::Max(1, [int]$cfg.DupIndexRefreshMinutes) * 60
     $DupTimeToleranceTicks  = [int64]20000000      # 更新日時の許容差（2秒。SMB の時刻精度差を吸収）
+    # コピー先の各フォルダー直下（ファイル＋フォルダー）の最大件数。0 は無制限。
+    # SecureSAMBA は 1 フォルダー 3000 件を超えると受け入れないため、超える分は送らず PASS にする
+    $DestDirMax             = 3000
+    if ($null -ne $cfg.DestFolderMaxEntries -and "$($cfg.DestFolderMaxEntries)" -ne '') { $DestDirMax = [Math]::Max(0, [int]$cfg.DestFolderMaxEntries) }
+    $DirCountTtlSec         = 60                   # コピー先フォルダー件数を数え直す間隔
     $DebounceSec            = 3
     $ReconnectSec           = 30
     $SafeName               = ($TaskName -replace '[\\/:*?"<>|]', '_')
@@ -309,6 +314,40 @@ $EngineBody = {
         return $null
     }
 
+    # ---------- コピー先フォルダーの件数上限 ----------
+    #   フォルダーごとの直下件数をキャッシュし（$DirCountTtlSec 秒）、送信で増えた分は加算する
+    $DirCounts = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+    function Get-DirEntryCount([string]$dir) {
+        $c = $null
+        if ($DirCounts.TryGetValue($dir, [ref]$c) -and ((Get-Date) - $c.At).TotalSeconds -lt $DirCountTtlSec) { return $c.Count }
+        $n = 0
+        foreach ($x in [System.IO.Directory]::EnumerateFileSystemEntries($dir)) { $n++ }
+        $DirCounts[$dir] = @{ Count = $n; At = (Get-Date) }
+        return $n
+    }
+    function Add-DirEntryCount([string]$dir, [int]$delta) {
+        $c = $null
+        if ($dir -and $DirCounts.TryGetValue($dir, [ref]$c)) { $c.Count += $delta }
+    }
+    # 送信すると $dst のためにファイルまたはフォルダーが新しく作られる「既存の一番深いフォルダー」を返す。
+    # 上書き（件数が増えない）の場合は $null
+    function Get-DestGrowDir([string]$dst) {
+        if ([System.IO.File]::Exists($dst)) { return $null }
+        $dir = [System.IO.Path]::GetDirectoryName($dst)
+        while ($dir -and -not [System.IO.Directory]::Exists($dir)) { $dir = [System.IO.Path]::GetDirectoryName($dir) }
+        return $dir
+    }
+    # 上限に達していて送れない場合は @{ Folder; Count } を返す。送れる場合は $null
+    #（数えられない場合は送信を試み、通常のコピーエラーとして扱う）
+    function Test-DestDirFull([string]$dst) {
+        if ($DestDirMax -le 0) { return $null }
+        $dir = Get-DestGrowDir $dst
+        if (-not $dir) { return $null }
+        try { $n = Get-DirEntryCount $dir } catch { return $null }
+        if ($n -ge $DestDirMax) { return @{ Folder = $dir; Count = $n } }
+        return $null
+    }
+
     function Add-ToQueue($route, [System.IO.FileInfo]$fi, [int]$delaySec = 0) {
         $rel = Get-RelPath $route $fi.FullName
         if (-not $rel) { return }
@@ -540,15 +579,36 @@ $EngineBody = {
                 return
             }
         }
+        # コピー先フォルダーの件数上限（受け入れ拒否されるフォルダーへは送らない）
+        $full = Test-DestDirFull $dst
+        if ($full) {
+            if (Add-Done $sig) {
+                $script:PassCount++
+                Write-Log 'PASS' ("[{0}] コピー先フォルダーの件数が上限({1} 件)に達しているため送信しません: {2} （フォルダー: {3}、現在 {4} 件）" -f $route.Name, $DestDirMax, $item.Rel, $full.Folder, $full.Count)
+            }
+            Remove-FromQueue $item
+            return
+        }
+        $growDir = Get-DestGrowDir $dst
+        # 上書きで、一時ファイルを置くと上限を超えるフォルダーでは直接上書きする
+        $direct = $false
+        if (-not $growDir -and $DestDirMax -gt 0) {
+            try { $direct = ((Get-DirEntryCount ([System.IO.Path]::GetDirectoryName($dst))) + 1 -gt $DestDirMax) } catch { }
+        }
         $item.Attempts++
         $tmp = $dst + '.csa_tmp'
         try {
             $dstDir = [System.IO.Path]::GetDirectoryName($dst)
             if (-not [System.IO.Directory]::Exists($dstDir)) { [void][System.IO.Directory]::CreateDirectory($dstDir) }
-            # 一時ファイルへコピーしてから置き換える（途中で切れても壊れたファイルを残さない）
-            [System.IO.File]::Copy($src, $tmp, $true)
-            if ([System.IO.File]::Exists($dst)) { [System.IO.File]::Delete($dst) }
-            [System.IO.File]::Move($tmp, $dst)
+            if ($direct) {
+                [System.IO.File]::Copy($src, $dst, $true)
+            } else {
+                # 一時ファイルへコピーしてから置き換える（途中で切れても壊れたファイルを残さない）
+                [System.IO.File]::Copy($src, $tmp, $true)
+                if ([System.IO.File]::Exists($dst)) { [System.IO.File]::Delete($dst) }
+                [System.IO.File]::Move($tmp, $dst)
+            }
+            if ($growDir) { Add-DirEntryCount $growDir 1 }
             $script:CopiedCount++
             $script:LastCopied = '[{0}] {1}' -f $route.Name, $item.Rel
             Write-Log 'COPY' ("[{0}] {1} ({2:N1} KB, 試行 {3} 回目)" -f $route.Name, $item.Rel, ($fi.Length / 1KB), $item.Attempts)
@@ -572,6 +632,7 @@ $EngineBody = {
         $(if ($ScheduleEnabled) { "$($cfg.ScheduleStart)-$($cfg.ScheduleEnd)" } else { '常時' }),
         ($MaxFileSizeBytes / 1MB), $MaxQueue, $MinSendIntervalSec, $RetryIntervalSec, $LockedRetryIntervalSec,
         $(if ($DupSkip) { "有効($($DupMode)、一覧更新 $($DupRefreshSec / 60)分)" } else { '無効' }))
+    Write-Log 'INFO' ("設定: コピー先フォルダー内の最大件数={0}" -f $(if ($DestDirMax -gt 0) { "$($DestDirMax)件" } else { '無制限' }))
     foreach ($route in $Routes) {
         Write-Log 'INFO' "ジョブ [$($route.Name)] $($route.Src) → $($route.Dst)"
         foreach ($x in $ExcludeRoots) {

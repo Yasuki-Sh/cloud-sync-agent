@@ -19,7 +19,7 @@ foreach ($c in @($chkRealtime, $chkSchedule, $chkLog, $chkDup)) { $c.Add_Checked
 $markDirty = { if (-not $script:Loading) { $script:Dirty = $true } }
 foreach ($c in @($txtTaskName, $txtLog)) { $c.Add_TextChanged($markDirty) }
 foreach ($c in @($chkTaskAuto, $chkRealtime, $chkSchedule, $chkLog, $chkDup)) { $c.Add_CheckedChanged($markDirty) }
-foreach ($c in @($numScan, $numLogSize, $numMaxSize, $numQueue, $numInterval, $numRetry, $numLocked, $numDupRefresh, $tmStart, $tmEnd)) { $c.Add_ValueChanged($markDirty) }
+foreach ($c in @($numScan, $numLogSize, $numMaxSize, $numDirMax, $numQueue, $numInterval, $numRetry, $numLocked, $numDupRefresh, $tmStart, $tmEnd)) { $c.Add_ValueChanged($markDirty) }
 $cmbDup.Add_SelectedIndexChanged($markDirty)
 
 function Set-NumValue($n, $v) {
@@ -97,6 +97,7 @@ function Show-Task($task) {
         $txtLog.Text = [string]$task.LogDir
         Set-NumValue $numLogSize  $task.LogMaxSizeMB
         Set-NumValue $numMaxSize  $task.MaxFileSizeMB
+        Set-NumValue $numDirMax   $task.DestFolderMaxEntries
         Set-NumValue $numQueue    $task.MaxQueue
         Set-NumValue $numInterval $task.MinSendIntervalSec
         Set-NumValue $numRetry    $task.RetryIntervalSec
@@ -418,6 +419,7 @@ function Save-CurrentTask {
     $t['LogDir']                 = $log
     $t['LogMaxSizeMB']           = [int]$numLogSize.Value
     $t['MaxFileSizeMB']          = [int]$numMaxSize.Value
+    $t['DestFolderMaxEntries']   = [int]$numDirMax.Value
     $t['MaxQueue']               = [int]$numQueue.Value
     $t['MinSendIntervalSec']     = [int]$numInterval.Value
     $t['RetryIntervalSec']       = [int]$numRetry.Value
@@ -450,7 +452,7 @@ $btnDefault.Add_Click({
         $chkRealtime.Checked = $d.RealtimeEnabled; Set-NumValue $numScan $d.ScanIntervalMinutes
         $chkSchedule.Checked = $d.ScheduleEnabled; $tmStart.Value = Parse-Time $d.ScheduleStart; $tmEnd.Value = Parse-Time $d.ScheduleEnd
         $chkLog.Checked = $d.LogEnabled; $txtLog.Text = $d.LogDir; Set-NumValue $numLogSize $d.LogMaxSizeMB
-        Set-NumValue $numMaxSize $d.MaxFileSizeMB; Set-NumValue $numQueue $d.MaxQueue; Set-NumValue $numInterval $d.MinSendIntervalSec
+        Set-NumValue $numMaxSize $d.MaxFileSizeMB; Set-NumValue $numDirMax $d.DestFolderMaxEntries; Set-NumValue $numQueue $d.MaxQueue; Set-NumValue $numInterval $d.MinSendIntervalSec
         Set-NumValue $numRetry $d.RetryIntervalSec; Set-NumValue $numLocked $d.LockedRetryIntervalSec
         $chkDup.Checked = $d.DupSkipEnabled; Set-DupMode $d.DupMatchMode; Set-NumValue $numDupRefresh $d.DupIndexRefreshMinutes
         Update-Enabled
