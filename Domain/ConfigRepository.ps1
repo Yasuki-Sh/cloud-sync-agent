@@ -94,6 +94,11 @@ function Load-AppConfig {
         $def = New-TaskConfig ''
         foreach ($k in @($def.Keys)) { if (-not $t.Contains($k)) { $t[$k] = $def[$k] } }
         if (-not $t['Id']) { $t['Id'] = $def['Id'] }
+        # 旧 Bootstrap\Data 配下のログ出力先は、移行後の Data 配下へ付け替える
+        $ld = [string]$t['LogDir']
+        if ($LegacyDataRoot -and $ld.StartsWith($LegacyDataRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $t['LogDir'] = $DataRoot + $ld.Substring($LegacyDataRoot.Length)
+        }
         $routes = New-Object System.Collections.ArrayList
         foreach ($r in @($t['Routes'])) {
             if (-not ($r -is [System.Collections.IDictionary])) { continue }

@@ -4,8 +4,11 @@
 # ============================================================
 $AppName    = 'Cloudsync_Agent'
 $AppVersion = '12.0'
-$SelfPath   = $MyInvocation.MyCommand.Path
-$ScriptDir  = Split-Path -Parent $SelfPath
+# このファイルは Bootstrap\ からドットソースされるため、$MyInvocation では
+# Bootstrap フォルダーになってしまう。ルート（Cloudsync_Agent.ps1 の場所）を使う。
+$ScriptDir  = $script:AppRoot
+if (-not $ScriptDir) { $ScriptDir = Split-Path -Parent $PSScriptRoot }
+$SelfPath   = Join-Path $ScriptDir 'Cloudsync_Agent.ps1'
 $Launcher   = Join-Path $ScriptDir 'Cloudsync_Agent.vbs'
 
 $InstanceName = ($InstanceName -replace '[\\/:*?"<>|]', '_').Trim()
@@ -23,6 +26,19 @@ $ErrorStates  = @('認証エラーで停止', '異常終了', 'ジョブ未登�
 $DupModes     = @('NameSizeTime', 'NameSize', 'Hash')
 $DupModeNames = @('ファイル名＋サイズ＋更新日時（推奨）', 'ファイル名＋サイズ', 'SHA-256（厳密・低速）')
 
+# 12.0-modular.1 は誤って Bootstrap\Data に保存していたため、未移行なら引き継ぐ
+$LegacyDataRoot = Join-Path $ScriptDir 'Bootstrap\Data'
+$legacyInstance = Join-Path $LegacyDataRoot $InstanceName
+if ((Test-Path -LiteralPath (Join-Path $legacyInstance 'config.json')) -and
+    -not (Test-Path -LiteralPath $ConfigPath)) {
+    if (-not (Test-Path -LiteralPath $DataRoot)) { New-Item -ItemType Directory -Path $DataRoot -Force | Out-Null }
+    Copy-Item -LiteralPath $legacyInstance -Destination $DataRoot -Recurse -Force
+    $legacyIcon = Join-Path $LegacyDataRoot "$AppName.ico"
+    if ((Test-Path -LiteralPath $legacyIcon) -and -not (Test-Path -LiteralPath $IconFile)) {
+        Copy-Item -LiteralPath $legacyIcon -Destination $IconFile -Force
+    }
+}
+
 foreach ($d in @($DataRoot, $InstanceDir, $TasksDir)) {
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
@@ -34,17 +50,6 @@ function Write-AppError([string]$message) {
     } catch { }
 }
 
-# 起動時の致命的エラーは記録してメッセージを表示（画面が出ないまま終わるのを防ぐ）
-trap {
-    Write-AppError ("致命的エラー: {0}`r`n{1}" -f $_.Exception.Message, $_.ScriptStackTrace)
-    try {
-        Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show(
-            ("{0} を起動できませんでした。`n`n{1}`n`n詳細: {2}" -f $AppName, $_.Exception.Message, $ErrorLog),
-            $AppName, 'OK', 'Error') | Out-Null
-    } catch { }
-    [Console]::Error.WriteLine($_.Exception.Message)
-    exit 1
-}
+# 起動時の致命的エラー処理（trap）は、全モジュールに効くよう Cloudsync_Agent.ps1 に置く
 
 # ============================================================
